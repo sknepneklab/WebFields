@@ -226,6 +226,8 @@ export function panels(app) {
     h('section', { class: 'panel-section guide' }, h('h2', {}, 'How it is calculated'),
       h('p', {}, 'The equations are solved with Fourier transforms in a periodic box, in C++ that is compiled to WebAssembly. Growth rates, fluctuations, the densities of both phases and the energy balance of the nematic are tested against exact results.'),
       h('p', {}, 'Active Model B+ is that of Tjhung, Nardini and Cates, and the active nematic is that of Giomi, without inertia. With noise and activity together, the results depend on the shortest wave in the model, so numbers can differ from those in papers. The file ', h('b', {}, 'notes/validation.md'), ' says what was compared, and what was not.')),
+    h('section', { class: 'panel-section guide' }, h('h2', {}, 'See also'),
+      h('p', {}, link('https://visualpde.com/', 'VisualPDE'), ' by Benjamin Walker, Adam Townsend and Andrew Krause solves equations that you type in yourself, also in the browser. It has many examples of reaction, diffusion and pattern formation, so this page leaves those out. The two meet at the ', link('https://visualpde.com/nonlinear-physics/cahn-hilliard', 'Cahn–Hilliard equation'), '.')),
     sources('Models and methods', ['cahn1958', 'cook1970', 'hohenberg1977', 'solon2018', 'tjhung2018', 'giomi2015', 'chen1998']));
   }
 
