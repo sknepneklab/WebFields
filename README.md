@@ -2,6 +2,8 @@
 
 How does a mixture separate, and what changes if it is alive? This is a page to explore field theories of passive and active matter in the browser, called **Field Explorer**. The equations are solved in C++, compiled to WebAssembly.
 
+**Open the page: <https://sknepneklab.github.io/WebFields/>**
+
 There are two models:
 
 - **Active Model B+** for a density: the Cahn–Hilliard equation with noise (Model B), and the two terms *λ* and *ζ* that are only allowed without thermal equilibrium.
