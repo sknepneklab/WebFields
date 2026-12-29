@@ -18,7 +18,8 @@ namespace webfields
   /** How strong the waves of each length are: wave numbers and mean strengths */
   struct Strengths { std::vector<double> k, s; };
 
-  /** A field theory in a periodic box of n x n points. The box goes from 0 to the length in x and y. */
+  /** A field theory in a periodic box of n x n points. The box goes from 0 to the length in x and y. A channel is as long as
+      the box, but it has a height of its own, and rows of points on both walls. */
   class Model
   {
   public:
@@ -41,6 +42,10 @@ namespace webfields
     virtual std::vector<Spot> spots() = 0;
 
     int side() const { return _points.side(); }
+    /** Rows of points in the fields, and in the picture */
+    virtual int rows() const { return side(); }
+    virtual int tall() const { return fine(); }
+    virtual double height() const { return length(); }
     int fine() const { return _fine.side(); }
     double length() const { return _waves.length; }
     double time() const { return _time; }
@@ -50,14 +55,17 @@ namespace webfields
     const std::vector<Field>& fields() const { return _fields; }
     void fields(const std::vector<Field>& f) { _fields = f;  _message.clear(); }
     /** The fields on the points of the grid, one after the other. The model has two or, if there is only one, a second one that is zero. */
-    std::vector<Array> table();
-    void load(const std::vector<Array>& table);
+    virtual std::vector<Array> table();
+    virtual void load(const std::vector<Array>& table);
 
   protected:
     /** Make one step. Returns how much time has passed, which is at most _dt. */
     virtual double step() = 0;
-    /** The largest mean square of a field that can be right */
+    /** The mean square of all fields, and the largest one that can be right */
+    virtual double size() const;
     virtual double most() const = 0;
+    /** Throws if this is not a table of so many numbers for each field. */
+    void examine(const std::vector<Array>& table, int count) const;
 
     void noise(Field& f, double rms);
     Strengths shells(const std::vector<double>& power, double factor) const;

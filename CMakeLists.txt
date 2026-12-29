@@ -12,7 +12,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/engine/src)
-add_library(webfields STATIC ${SRC}/fft.cpp ${SRC}/model.cpp ${SRC}/scalar.cpp ${SRC}/nematic.cpp)
+add_library(webfields STATIC ${SRC}/fft.cpp ${SRC}/model.cpp ${SRC}/scalar.cpp ${SRC}/rods.cpp ${SRC}/nematic.cpp ${SRC}/channel.cpp)
 target_include_directories(webfields PUBLIC ${SRC})
 target_compile_options(webfields PUBLIC -Wall -Wextra $<$<CONFIG:Release>:-O3> -fno-math-errno)
 

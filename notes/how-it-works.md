@@ -1,6 +1,6 @@
 # How it works
 
-Both models live in a square box without edges: what leaves at one side comes back at the other. Fields are kept as Fourier waves, so derivatives are exact. Products are calculated on the points of a grid.
+Both models live in a square box without edges: what leaves at one side comes back at the other. Fields are kept as Fourier waves, so derivatives are exact. Products are calculated on the points of a grid. The nematic can also live in a channel, which has a section of its own below.
 
 ## The density
 
@@ -45,13 +45,40 @@ For *φ* = 0, a bend, *θ* grows at the rate *q*² { (1 + *ξ*) [*α* − (1 + *
 
 **Defects** are found from the turn of the director around each square of the grid. The direction of a comet or a star follows from the derivatives of *Q* next to it.
 
+## The nematic in a channel
+
+The equations are the same, between two walls at *y* = 0 and *y* = *H*. Along *x* the channel is as long as the box, and periodic.
+
+- **The fluid sticks to both walls**, *u* = 0. There is no difference in pressure between the ends, so what flows through the channel is driven by the rods alone.
+- **The rods** on the walls are held across the channel or along the walls, with *S* = 1, or they are free: then *∂Q/∂y* = 0.
+
+**Points.** Along the channel everything is made of Fourier waves, as in the box. Across it there are rows of points, at most 0.375 apart and with one on each wall. Derivatives across the channel are differences of second order.
+
+**The flow** has a stream function, *u* = ∂*ψ*/∂*y* and *v* = −∂*ψ*/∂*x*, so the pressure is not needed. For each wave along *x*, *ψ* makes half of what viscosity and friction take, less the power of the forces, as small as possible. On the points this is a system of equations with five bands, which is solved directly. *ψ* is zero on the lower wall. Its value on the upper wall is the amount that flows through the channel. It is unknown for the mean flow, and zero for all other waves. Because the flow comes from a minimum, the energy balance also holds on the points, but for a small rest at the walls.
+
+**Steps** are as in the box: diffusion at the end, more damping for short waves where the flow needs it, and no step carries anything farther than half the distance between two rows.
+
+**Where the flow begins.** Take *f* = 0 and rods that are all as the walls want them. The turn *θ* = sin(2π*y*/*H*), the same all along the channel, has a flow in one direction and grows at the rate
+
+    −q² + (1 + s ξ) [s α − (1 + s ξ) q²] / (2η),   q = 2π/H,
+
+with *s* = 1 for rods across the channel and *s* = −1 along it. So between walls that hold them across, extensile rods begin to flow through the channel at
+
+    α = q² [1 + (1 + ξ)² / (2η)] · 2η / (1 + ξ).
+
+This is the transition of Voituriez, Joanny and Prost (2005). In the example, with *H* = 20, *ξ* = 0.3 and *η* = 0.5, it is at 0.204. Between walls that hold the rods along the channel, only contractile rods do this. Extensile ones begin with waves along the channel instead.
+
+**Defects** are found as in the box. In the graph of where they are, each frame counts once, in 20 strips.
+
 ## The programs
 
 | | |
 |---|---|
 | `engine/src/fft.cpp` | Real Fourier transforms of two fields at a time, with vector instructions |
 | `engine/src/waves.hpp` | Which waves are kept, and the way between waves and points |
-| `engine/src/scalar.cpp`, `nematic.cpp` | The models |
+| `engine/src/scalar.cpp`, `nematic.cpp` | The models in the box |
+| `engine/src/channel.cpp` | The nematic in a channel |
+| `engine/src/rods.cpp` | What both nematics share: how rods are combed, and how defects are put in and found |
 | `docs/js/worker.js` | Owns the engine, and sends a picture when the page has drawn the last one |
 | `docs/js/app.js` | What the page knows, and what buttons do |
 | `docs/js/scene.js` | The scene: every setting with its limits. Loaded files go through the same checks. |

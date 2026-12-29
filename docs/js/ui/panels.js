@@ -2,7 +2,7 @@
 
 import { EXAMPLES } from '../../examples/index.js';
 import { REFERENCES } from '../references.js';
-import { LIMITS, MODELS, boxLength, fastest, isActive } from '../scene.js';
+import { LIMITS, MODELS, boxLength, fastest, hasWalls, isActive, startsOf } from '../scene.js';
 import { ColourScale, QUANTITIES } from '../view/colour.js';
 import { controls, live, metrics } from './controls.js';
 import { download, format, h } from './dom.js';
@@ -23,15 +23,19 @@ export function panels(app) {
   const STARTS = { mixed: 'Mixed', domains: 'Two round domains', halves: 'Two halves', aligned: 'All rods aligned', random: 'All directions at random', pair: 'A pair of defects', saved: 'The fields from a file' };
 
   function system(panel) {
-    const { system: s } = app.scene, scalar = isScalar(), length = boxLength(app.scene), once = { onRelease: true };
+    const { system: s } = app.scene, scalar = isScalar(), walls = hasWalls(app.scene), length = boxLength(app.scene), once = { onRelease: true };
     const seed = [slider('system', 'seed', 'Number that starts the random numbers', { min: 1, max: 100, step: 1, ...once }), rows(button('Another one', () => app.change('system', 'seed', 1 + Math.floor(1e5 * Math.random()))))];
     panel.append(...[
       section('Model',
         select('system', 'model', 'Kind of field', Object.entries(MODELS).map(([key, { label }]) => [key, label])),
         choice('system', 'grid', 'Points on each side', [[64, '64'], [128, '128'], [256, '256']]),
-        help(`The box is ${Number(length.toFixed(1))} long and wide. What leaves it at one side comes back at the other.${s.grid === 256 ? ' This many points take time.' : ''}`)),
+        help(`${walls ? `The channel is ${Number(length.toFixed(1))} long. What leaves it at one end comes back at the other.` : `The box is ${Number(length.toFixed(1))} long and wide. What leaves it at one side comes back at the other.`}${s.grid === 256 && !walls ? ' This many points take time.' : ''}`)),
+      !scalar && section('Walls',
+        select('system', 'walls', 'Between two walls', [['none', 'No walls'], ['across', 'Rods held across the channel'], ['along', 'Rods held along the walls'], ['free', 'Rods free at the walls']]),
+        walls && slider('system', 'width', 'Width of the channel', { min: 6, max: Math.min(60, length), step: 1, ...once }),
+        walls && help('The fluid sticks to the walls. Nothing pushes it at the ends, so it can flow through the channel.')),
       section('In the beginning',
-        select('system', 'start', 'Start from', [...MODELS[s.model].starts, ...(app.scene.saved ? ['saved'] : [])].map((key) => [key, STARTS[key]])),
+        select('system', 'start', 'Start from', [...startsOf(app.scene), ...(app.scene.saved ? ['saved'] : [])].map((key) => [key, key === 'aligned' && walls && s.walls !== 'free' ? 'As the walls want them' : STARTS[key]])),
         s.start === 'mixed' && [
           slider('system', 'mean', 'Mean density <i>φ</i>₀', { min: -1, max: 1, step: 0.01, ...once, hint: 'It never changes on its own. At 0 there is as much of one phase as of the other.' }),
           slider('system', 'rough', 'Roughness', { min: 0, max: 0.2, step: 0.005, ...once, hint: 'Small random differences from place to place. Without them, and without noise, nothing can begin.' }), ...seed],
@@ -41,7 +45,7 @@ export function panels(app) {
           slider('system', 'second', 'Radius of the right one', { min: 0, max: Math.floor(0.25 * length), step: 0.5, ...once, hint: 'Both together have to be smaller than half of the box. With 0 there is only one.' })],
         s.start === 'halves' && help('The dense phase is in the middle, with flat walls. This is how the densities of both phases can be measured.'),
         s.start === 'aligned' && [
-          slider('system', 'tilt', 'Direction of the rods, in degrees', { min: 0, max: 180, step: 5, ...once }),
+          (!walls || s.walls === 'free') && slider('system', 'tilt', 'Direction of the rods, in degrees', { min: 0, max: 180, step: 5, ...once }),
           slider('system', 'rough', 'Roughness', { min: 0, max: 0.2, step: 0.005, ...once, hint: 'Small random differences from place to place. Without them, nothing can begin.' }), ...seed],
         s.start === 'random' && seed,
         s.start === 'pair' && [
@@ -87,8 +91,11 @@ export function panels(app) {
         equation('∂<sub>t</sub><i>Q</i> + <b><i>u</i></b>·∇<i>Q</i> = <i>ξ S E</i> + [<i>Q</i>, <i>Ω</i>] + <i>H</i><br><i>H</i> = ∇²<i>Q</i> − (<i>S</i>² − 1) <i>Q</i><br>0 = <i>η</i> ∇²<b><i>u</i></b> − <i>f</i> <b><i>u</i></b> − ∇<i>p</i> + ∇·(<i>σ</i> − <i>α Q</i>)'),
         help('<i>Q</i> says how well the rods are aligned, <i>S</i>, and in which direction. They turn and move with the flow <b><i>u</i></b> of the fluid around them, and push it.')),
       section('Activity',
-        slider('nematic', 'activity', 'Activity <i>α</i>', { min: -1.5, max: 1.5, step: 0.05, hint: 'Above 0 the rods push the fluid out at both ends (extensile). Below 0 they pull it in (contractile).' }),
-        status(() => { const { activity: a } = app.scene.nematic;  return a ? `The active length 1/√|α| is ${format(1 / Math.sqrt(Math.abs(a)))}. The core of a defect is about 1.` : 'Without activity, the energy can only fall.'; })),
+        slider('nematic', 'activity', 'Activity <i>α</i>', { min: -3, max: 3, step: 0.05, hint: 'Above 0 the rods push the fluid out at both ends (extensile). Below 0 they pull it in (contractile).' }),
+        status(() => {
+          const { scene } = app, { activity: a } = scene.nematic, size = Math.sqrt(Math.abs(a));
+          return a ? `The active length 1/√|α| is ${format(1 / size)}. The core of a defect is about 1.${hasWalls(scene) ? ` The channel is ${format(scene.system.width * size)} active lengths wide.` : ''}` : 'Without activity, the energy can only fall.';
+        })),
       section('Fluid and rods',
         slider('nematic', 'viscosity', 'Viscosity <i>η</i>', { min: 0.1, max: 10, log: true }),
         slider('nematic', 'friction', 'Friction <i>f</i>', { min: 0, max: 1, step: 0.01, hint: 'With the surface below the film. It stops the flow on lengths above √(<i>η</i>/<i>f</i>).' }),
@@ -116,7 +123,7 @@ export function panels(app) {
         !scalar && checkbox('view', 'defects', 'Defects'),
         checkbox('view', 'arrows', scalar ? 'Arrows for the current, without its noise' : 'Arrows for the flow')),
       section('View',
-        checkbox('view', 'copies', 'Repeat the box around itself'),
+        checkbox('view', 'copies', hasWalls(app.scene) ? 'Repeat the channel at both ends' : 'Repeat the box around itself'),
         select('view', 'background', 'Background', [['paper', 'Paper'], ['white', 'White'], ['black', 'Black']])),
       section('Graph on the picture', select('view', 'graph', 'Show', [['none', 'None'], ...graphsFor(app.scene).map(([key, g]) => [key, g.label])])));
   }
@@ -131,8 +138,8 @@ export function panels(app) {
       group('Domains', [['Number', now(() => String(sizes().length))], ['Mean radius', now(() => sizes().reduce((a, b) => a + b, 0) / sizes().length)], ['Largest radius', now(() => sizes().reduce((a, b) => Math.max(a, b), 0))], ['Size from the waves, 2π/⟨<i>q</i>⟩', now((s) => s.size)]],
         'Domains are regions of the phase that covers less of the box. The radius is that of a circle with the same area. Very small ones, with a radius below 2.5, are left out.'));
     else panel.append(
-      group('Rods', [['Defects +½ and −½', now((s) => `${s.plus}, ${s.minus}`)], ['Order at each place ⟨<i>S</i>⟩', now((s) => s.order)], ['Order of the whole box', now((s) => s.nematic)], ['Energy per area', now((s) => format(s.energy, 4))]], 'In a box without edges there are always as many defects of one kind as of the other.'),
-      group('Flow', [['Speed (rms)', now((s) => s.speed)], ['Vorticity (rms)', now((s) => s.spin)], ['Put in by the activity', now((s) => s.power)], ['Lost in the flow', now((s) => s.viscous)], ['Lost as the rods relax', now((s) => s.relax)]], 'Power per area. What is put in and not lost changes the energy.'));
+      group('Rods', [['Defects +½ and −½', now((s) => `${s.plus}, ${s.minus}`)], ['Order at each place ⟨<i>S</i>⟩', now((s) => s.order)], ['Order of the whole box', now((s) => s.nematic)], ['Energy per area', now((s) => format(s.energy, 4))]], app.scene.system.walls === 'free' ? 'Through walls that do not hold the rods, single defects can leave.' : `${hasWalls(app.scene) ? 'Between walls that hold the rods' : 'In a box without edges'} there are always as many defects of one kind as of the other.`),
+      group('Flow', [['Speed (rms)', now((s) => s.speed)], ...(hasWalls(app.scene) ? [['Mean flow through the channel', now((s) => s.through)]] : []), ['Vorticity (rms)', now((s) => s.spin)], ['Put in by the activity', now((s) => s.power)], ['Lost in the flow', now((s) => s.viscous)], ['Lost as the rods relax', now((s) => s.relax)]], 'Power per area. What is put in and not lost changes the energy.'));
 
     // Filled at once, because no new frame comes while the run is paused
     const show = (element, refresh) => {
@@ -224,7 +231,7 @@ export function panels(app) {
       h('p', {}, h('b', {}, 'Rastko Sknepnek'), h('br'), 'University of Dundee'),
       h('p', {}, 'The page runs in your browser and sends nothing to a server. Its look is that of Vertex Model Explorer, SAMoS Explorer, Thomson Explorer and Shell Explorer.')),
     h('section', { class: 'panel-section guide' }, h('h2', {}, 'How it is calculated'),
-      h('p', {}, 'The equations are solved with Fourier transforms in a periodic box, in C++ that is compiled to WebAssembly. Growth rates, fluctuations, the densities of both phases and the energy balance of the nematic are tested against exact results.'),
+      h('p', {}, 'The equations are solved with Fourier transforms in a periodic box, in C++ that is compiled to WebAssembly. Between walls, Fourier transforms along the channel go with finite differences across it. Growth rates, fluctuations, the densities of both phases and the energy balance of the nematic are tested against exact results.'),
       h('p', {}, 'Active Model B+ is that of Tjhung, Nardini and Cates, and the active nematic is that of Giomi, without inertia. With noise and activity together, the results depend on the shortest wave in the model, so numbers can differ from those in papers. The file ', h('b', {}, 'notes/validation.md'), ' says what was compared, and what was not.')),
     h('section', { class: 'panel-section guide' }, h('h2', {}, 'See also'),
       h('p', {}, link('https://visualpde.com/', 'VisualPDE'), ' by Benjamin Walker, Adam Townsend and Andrew Krause solves equations that you type in yourself, also in the browser. It has many examples of reaction, diffusion and pattern formation, so this page leaves those out. The two meet at the ', link('https://visualpde.com/nonlinear-physics/cahn-hilliard', 'Cahn–Hilliard equation'), '.')),

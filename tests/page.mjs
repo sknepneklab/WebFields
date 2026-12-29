@@ -5,10 +5,10 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { EXAMPLES } from '../docs/examples/index.js';
 import { REFERENCES } from '../docs/js/references.js';
-import { MODELS, clone, defaultScene, readScene, resize, useModel } from '../docs/js/scene.js';
+import { MODELS, boxHeight, clone, defaultScene, hasWalls, readScene, resize, rowsOf, startsOf, useModel } from '../docs/js/scene.js';
 import { ColourScale, QUANTITIES, unpack } from '../docs/js/view/colour.js';
 import { makeTools } from '../docs/js/tools/index.js';
-import { GRAPHS, History, fillGraph } from '../docs/js/ui/graphs.js';
+import { GRAPHS, History, Places, fillGraph, graphsFor } from '../docs/js/ui/graphs.js';
 import { near, ok, runGroups, sceneOf, startWorker } from './common.mjs';
 
 const worker = await startWorker(), { send, until } = worker;
@@ -120,7 +120,8 @@ await runGroups({
       // While another model is loaded, the frame and the history are still those of the old one
       const old = new History(), { frame } = worker, other = sceneOf({ 'system.model': model === 'scalar' ? 'nematic' : 'scalar' });
       old.add({ time: 0, energy: 1 });
-      for (const [name, spec] of Object.entries(GRAPHS)) ok(!refused(() => fillGraph(spec, { set() {} }, { scene: other, frame, history: old, growth: {}, current: frame.model === other.system.model })), `${name} without data`);
+      const places = new Places();
+      for (const [name, spec] of Object.entries(GRAPHS)) ok(!refused(() => fillGraph(spec, { set() {} }, { scene: other, frame, history: old, growth: {}, places, current: frame.model === other.system.model })), `${name} without data`);
       const tools = makeTools({}, model).filter(Boolean);
       ok(new Set(tools.map((t) => t.key)).size === tools.length, 'every tool has a key of its own');
     }
@@ -129,6 +130,65 @@ await runGroups({
     ok(history.rows.length < 1200 && history.rows[0].time === 0 && history.rows.at(-1).time > 4900, 'a long run is thinned out');
     history.add({ time: 3 });
     ok(history.rows.length === 1, 'and forgotten when it starts again');
+  },
+
+  async channel() {
+    for (const walls of ['across', 'along', 'free']) {
+      const scene = sceneOf({ 'system.model': 'nematic', 'system.grid': 64, 'system.walls': walls, 'system.width': 17, 'system.start': 'random', 'nematic.activity': 1 });
+      await send('create', { scene, show: { colour: 'angle', arrows: 'flow', rods: true } });
+      await send('step', { steps: 30 });
+      const { frame } = worker, { fine, tall, rows, height, length, values, rods, arrows } = frame;
+      ok(frame.walls && height === 17 && height === boxHeight(scene) && length === 48 && rows === rowsOf(scene) && tall === rows, `${walls}: the size of the channel: ${rows} rows`);
+      for (const colour of MODELS.nematic.colours) {
+        await send('show', { colour, arrows: 'flow', rods: true });
+        ok(worker.frame.values.length === fine * tall && worker.frame.values.every(Number.isFinite), `${walls}, ${colour}: a number for every point`);
+      }
+      for (const [name, a] of Object.entries({ rods, arrows })) {
+        ok(a.values.length === 2 * a.columns * a.rows && a.columns * a.gap === length, `${walls}: ${name} in rows and columns`);
+        near(a.from, height - a.from - (a.rows - 1) * a.step, 1e-6, `${walls}: ${name} as far from one wall as from the other`);
+        ok(a.from > 0 && Math.abs(a.step - a.gap) < 0.4, `${walls}: ${name} evenly: ${a.gap}, ${a.step}`);
+      }
+      await send('show', { colour: 'speed', arrows: '', rods: false });
+      const speed = worker.frame.values, last = fine * (tall - 1);
+      ok(speed.subarray(0, fine).every((v) => v < 1e-5) && speed.subarray(last).every((v) => v < 1e-5) && Math.max(...speed) > 0.1, `${walls}: the fluid sticks to the walls`);
+      await send('show', { colour: 'angle', arrows: '', rods: false });
+      const wanted = { across: Math.PI / 2, along: 0 }[walls];
+      const angles = [...worker.frame.values.subarray(0, fine), ...worker.frame.values.subarray(last)], off = Math.max(...angles.map((v) => Math.abs(Math.sin(v - (wanted ?? 0)))));
+      ok(wanted === undefined ? off > 0.1 : off < 1e-3, `${walls}: the rods at the walls: ${off.toExponential(1)}, first angle ${values[0].toFixed(3)}`);
+    }
+    // With the mouse
+    const scene = sceneOf({ 'system.model': 'nematic', 'system.grid': 64, 'system.walls': 'across', 'system.width': 20, 'system.rough': 0 });
+    await send('create', { scene, show: { colour: 'angle', arrows: '', rods: false } });
+    await send('edit', { what: 'insert', from: [15, 10], to: [25, 10] });
+    ok(count() === 2 && worker.frame.spots[2] + worker.frame.spots[6] === 0, 'a pair of defects between the walls');
+    ok(await refusedBy(send('edit', { what: 'insert', from: [15, 10], to: [20, 21] })), 'but not in a wall');
+    await send('edit', { what: 'comb', points: [[30, 2, 0], [36, 2, 0]], radius: 5 });
+    const row = (j) => worker.frame.values.subarray(j * worker.frame.fine, (j + 1) * worker.frame.fine), at = Math.round((33 / 48) * worker.frame.fine);
+    ok(Math.abs(Math.sin(row(5)[at])) < 0.1 && Math.abs(Math.cos(row(0)[at])) < 1e-3, 'the comb does not turn the rods on the wall');
+    // Where the defects are
+    const places = new Places(), { frame } = worker;
+    places.add(frame);
+    places.add(frame);
+    ok(places.plus.reduce((a, b) => a + b) === frame.spots.length / 8, 'every frame counts once');
+    near(places.spread(places.plus, 20).y.reduce((a, b) => a + b) / Places.STRIPS, 1, 1e-9, 'their mean is 1');
+    // What belongs to walls only
+    const open = sceneOf({ 'system.model': 'nematic' });
+    ok(hasWalls(scene) && !hasWalls(open) && !startsOf(scene).includes('pair') && startsOf(open).includes('pair'), 'a pair starts only without walls');
+    ok(graphsFor(scene).length === graphsFor(open).length + 2 && ['through', 'across'].every((key) => graphsFor(scene).some(([k]) => k === key)), 'two graphs are for channels');
+    for (const [what, set] of Object.entries({ 'a pair of defects': { 'system.start': 'pair' }, 'more width than length': { 'system.width': 60 }, 'other walls': { 'system.walls': 'soft' }, 'no width': { 'system.width': 1 } }))
+      ok(refused(() => sceneOf({ 'system.model': 'nematic', 'system.grid': 64, 'system.walls': 'across', 'system.width': 20, ...set })), `a channel with ${what} is refused`);
+    const density = clone(defaultScene());
+    density.system.walls = 'across';
+    ok(refused(() => readScene(density)), 'a density has no walls');
+    const smaller = sceneOf({ 'system.model': 'nematic', 'system.grid': 256, 'system.walls': 'across', 'system.width': 60 });
+    resize(smaller, 64);
+    ok(!refused(() => readScene({ ...smaller, system: { ...smaller.system, grid: 64 } })), 'the width fits into a smaller box');
+    useModel(smaller, 'scalar');
+    ok(smaller.system.walls === 'none' && !refused(() => readScene(smaller)), 'another model takes the walls away');
+    const old = clone(example('nematic'));
+    delete old.system.walls;
+    delete old.system.width;
+    ok(readScene(old).system.walls === 'none', 'scenes from before there were walls can be read');
   },
 
   async refusals() {
@@ -161,7 +221,7 @@ await runGroups({
   },
 
   async saving() {
-    for (const [id, steps] of [['bubbles', 500], ['nematic', 400]]) {
+    for (const [id, steps] of [['bubbles', 500], ['nematic', 400], ['channel', 400]]) {
       const start = example(id), show = { colour: start.view.colour, arrows: '', rods: false };
       await send('create', { scene: start, show });
       await send('step', { steps });

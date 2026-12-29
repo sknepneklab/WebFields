@@ -3,6 +3,7 @@
 import { EXAMPLES } from '../examples/index.js';
 import { App } from './app.js';
 import { live } from './ui/controls.js';
+import { hasWalls } from './scene.js';
 import { $, clock, format, h } from './ui/dom.js';
 import { GRAPHS, fillGraph, graphKey } from './ui/graphs.js';
 import { icon } from './ui/icons.js';
@@ -66,7 +67,7 @@ function statusBar(app) {
     $('statusbar').replaceChildren(...[
       ['Time', (s) => clock(s.time)],
       ...STATUS[app.scene.system.model],
-      ['Energy per area', (s) => format(s.energy)],
+      hasWalls(app.scene) ? ['Through the channel', (s) => format(s.through)] : ['Energy per area', (s) => format(s.energy)],
       ['Time per second', () => (app.running && Number.isFinite(app.pace?.value) ? format(app.pace.value) : '—')],
       ['Frames/s', () => (app.running && Number.isFinite(app.viewer.fps) ? app.viewer.fps.toFixed(0) : '—')],
     ].map(([name, read]) => h('div', { class: 'statusbar__item' }, h('span', {}, name), h('strong', {}, value(read)))));

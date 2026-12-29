@@ -1,4 +1,4 @@
-/* This file is part of WebFields. An active nematic in a thin film of fluid. */
+/* This file is part of WebFields. An active nematic in a thin film of fluid without edges. */
 
 #include "nematic.hpp"
 
@@ -8,23 +8,11 @@ namespace webfields
 {
   namespace { void check(bool good, const char* problem) { if (!good) throw std::invalid_argument(problem); } }
 
-  Nematic::Nematic(int n, unsigned seed) : Model(n, SPACING, FINEST, seed)
+  Nematic::Nematic(int n, unsigned seed) : Rods(n, seed)
   {
     _fields.assign(2, Field(_waves));
     for (Field* f : {&_vorticity, &_p1, &_p2, &_p3, &_p4, &_p5, &_rest}) *f = Field(_waves);
     for (Array* a : {&_s1, &_s2, &_turn, &_fx, &_fy}) a->resize(_points.count());
-    _dt = 0.05;
-  }
-
-  void Nematic::set(const std::string& name, double value)
-  {
-    check(std::isfinite(value), "A setting is not a number.");
-    if (name == "alpha") _alpha = value;
-    else if (name == "eta") { check(value > 0, "The viscosity has to be positive.");  _eta = value; }
-    else if (name == "friction") { check(value >= 0, "The friction cannot be negative.");  _friction = value; }
-    else if (name == "xi") _xi = value;
-    else if (name == "dt") { check(value > 0, "The time step has to be positive.");  _dt = value; }
-    else throw std::invalid_argument("There is no setting " + name + ".");
   }
 
   // ------------------------------------------------------------------------------------------------------------ motion
@@ -130,12 +118,6 @@ namespace webfields
     shake(rough);
   }
 
-  void Nematic::random()
-  {
-    for (Field& f : _fields) f.clear();
-    shake(0.05);
-  }
-
   void Nematic::pair(double distance, double head)
   {
     const double L = length();
@@ -145,78 +127,12 @@ namespace webfields
     load(q);
   }
 
-  /** Turn the director by half the angle around the first point, and back by half the angle around the second one. With
-      the distance from the middle this fades out, because a periodic box has no room for all of it. Between the points the
-      turn jumps by pi, which is no jump for rods without heads. At both points the order vanishes. */
-  void Nematic::turn(std::vector<Array>& q, double x1, double y1, double x2, double y2, double reach) const
-  {
-    const int n = side();
-    const double dx = wrap(x2 - x1), dy = wrap(y2 - y1), d = std::hypot(dx, dy), ex = dx / d, ey = dy / d, x = x1 + 0.5 * dx, y = y1 + 0.5 * dy;
-    const double near = std::max(0.55 * d, 0.5 * reach);
-    for (int j = 0; j < n; j++)
-      for (int i = 0; i < n; i++)
-      {
-        const double px = wrap(i * SPACING - x), py = wrap(j * SPACING - y), r = std::hypot(px, py);
-        if (r >= reach) continue;
-        const double along = px * ex + py * ey, across = py * ex - px * ey, r1 = std::hypot(along + 0.5 * d, across), r2 = std::hypot(along - 0.5 * d, across);
-        const double fade = r <= near ? 1 : 0.5 * (1 + std::cos(M_PI * (r - near) / (reach - near)));
-        const double twice = fade * (std::atan2(across, along + 0.5 * d) - std::atan2(across, along - 0.5 * d));
-        const double S = r1 / std::sqrt(r1 * r1 + 2) * r2 / std::sqrt(r2 * r2 + 2), c = S * std::cos(twice), s = S * std::sin(twice);
-        const std::size_t at = j * n + i;
-        const double q1 = q[0][at], q2 = q[1][at];
-        q[0][at] = static_cast<float>(c * q1 - s * q2);
-        q[1][at] = static_cast<float>(s * q1 + c * q2);
-      }
-  }
-
-  void Nematic::insert(double x1, double y1, double x2, double y2)
-  {
-    const double d = std::hypot(wrap(x2 - x1), wrap(y2 - y1));
-    check(std::isfinite(d) && d >= 2 && d <= 0.4 * length(), "These two places are too close to each other or too far apart.");
-    std::vector<Array> q = table();
-    turn(q, x1, y1, x2, y2, std::min(0.5 * length(), 2 * d + 4));
-    load(q);
-  }
-
-  void Nematic::comb(double x, double y, double radius, double angle)
-  {
-    check(std::isfinite(x) && std::isfinite(y) && std::isfinite(angle) && radius > 0, "This cannot be combed.");
-    std::vector<Array> q = table();
-    const float c = static_cast<float>(0.5 * std::cos(2 * angle)), s = static_cast<float>(0.5 * std::sin(2 * angle));
-    const int n = side();
-    for (int j = 0; j < n; j++)
-      for (int i = 0; i < n; i++)
-      {
-        const double r = std::hypot(wrap(i * SPACING - x), wrap(j * SPACING - y));
-        if (r > radius + 8) continue;
-        const float w = static_cast<float>(0.5 * (1 - std::tanh((r - radius) / 1.5)));
-        q[0][j * n + i] += w * (c - q[0][j * n + i]);
-        q[1][j * n + i] += w * (s - q[1][j * n + i]);
-      }
-    load(q);
-  }
-
   // -------------------------------------------------------------------------------------------------- what is measured
 
   Array Nematic::values(const std::string& name)
   {
     Array a, b;
-    if (name == "order" || name == "angle" || name == "polarisers")
-    {
-      _fine.make(a, b, _fields[0], _fields[1]);
-      for (std::size_t i = 0; i < a.size(); i++)
-      {
-        const float q1 = a[i], q2 = b[i];
-        if (name == "order") a[i] = 2 * std::sqrt(q1 * q1 + q2 * q2);
-        else if (name == "polarisers") a[i] = 4 * q2 * q2;                        // S^2 sin^2 (2 theta)
-        else
-        {
-          const float angle = 0.5f * std::atan2(q2, q1);
-          a[i] = angle < 0 ? angle + static_cast<float>(M_PI) : angle;
-        }
-      }
-    }
-    else if (name == "vorticity")
+    if (name == "vorticity")
     {
       flow();
       _fine.make(a, b, 0, 0, [&](std::size_t p) { return Two{_vorticity.re[p], _vorticity.im[p], 0, 0}; });
@@ -227,7 +143,11 @@ namespace webfields
       velocity(_fine, a, b);
       for (std::size_t i = 0; i < a.size(); i++) a[i] = std::sqrt(a[i] * a[i] + b[i] * b[i]);
     }
-    else throw std::invalid_argument("There is no quantity " + name + ".");
+    else
+    {
+      _fine.make(a, b, _fields[0], _fields[1]);
+      if (!shade(name, a, b)) throw std::invalid_argument("There is no quantity " + name + ".");
+    }
     return a;
   }
 
@@ -288,7 +208,6 @@ namespace webfields
     return out;
   }
 
-  /** Follow the director around every square of four points. If it has turned by half a turn, there is a defect inside. */
   std::vector<Spot> Nematic::spots()
   {
     Array a, b, ax, ay, bx, by;
@@ -297,26 +216,6 @@ namespace webfields
     _points.make(a, b, f, g);
     _points.make(ax, bx, 0, 0, [&](std::size_t p) { return Two{-kx[p] * f.im[p], kx[p] * f.re[p], -kx[p] * g.im[p], kx[p] * g.re[p]}; });
     _points.make(ay, by, 0, 0, [&](std::size_t p) { return Two{-ky[p] * f.im[p], ky[p] * f.re[p], -ky[p] * g.im[p], ky[p] * g.re[p]}; });
-    const int n = side();
-    std::vector<Spot> out;
-    for (int j = 0; j < n; j++)
-      for (int i = 0; i < n; i++)
-      {
-        const int right = (i + 1) % n, up = (j + 1) % n, at[] = {j * n + i, j * n + right, up * n + right, up * n + i};
-        double turn = 0, gx = 0, gy = 0, gradient = 0, other = 0;
-        for (int k = 0; k < 4; k++)
-        {
-          const int p = at[k], q = at[(k + 1) % 4];
-          turn += std::atan2(static_cast<double>(a[p]) * b[q] - static_cast<double>(b[p]) * a[q], static_cast<double>(a[p]) * a[q] + static_cast<double>(b[p]) * b[q]);
-          gx -= ax[p] + by[p];
-          gy -= bx[p] - ay[p];
-          gradient += ax[p] - by[p];
-          other += bx[p] + ay[p];
-        }
-        if (std::abs(turn) < M_PI) continue;
-        const bool plus = turn > 0;
-        out.push_back({(i + 0.5) * SPACING, (j + 0.5) * SPACING, plus ? 0.5 : -0.5, plus ? std::atan2(gy, gx) : std::atan2(other, gradient) / 3});
-      }
-    return out;
+    return defects(a, b, ax, ay, bx, by);
   }
 }

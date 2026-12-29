@@ -21,9 +21,9 @@ const circle = (ink, viewer, sx, sy, radius) => {
   }
 };
 
-/** Places on the way from one point to the next, close enough for a brush. The way can lead across the edge of the box. */
-function between(from, to, gap, L) {
-  const way = (a, b) => { const d = b - a;  return d - L * Math.round(d / L); }, dx = way(from.x, to.x), dy = way(from.y, to.y);
+/** Places on the way from one point to the next, close enough for a brush. The way can lead across the edge of the box, but not across a wall. */
+function between(from, to, gap, { length: L, walls }) {
+  const way = (a, b) => { const d = b - a;  return d - L * Math.round(d / L); }, dx = way(from.x, to.x), dy = walls ? to.y - from.y : way(from.y, to.y);
   const n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / gap));
   return Array.from({ length: n }, (_, i) => [from.x + (dx * (i + 1)) / n, from.y + (dy * (i + 1)) / n]);
 }
@@ -47,7 +47,7 @@ const brush = (id, icon, label, key, which, help) => (app) => {
     },
     drag(p) {
       if (!last) return;
-      app.drag('paint', { ...details(), points: [...(first ? [[last.x, last.y]] : []), ...between(last, p, 0.5 * app.scene.hand.radius, app.frame.length)] }, first);
+      app.drag('paint', { ...details(), points: [...(first ? [[last.x, last.y]] : []), ...between(last, p, 0.5 * app.scene.hand.radius, app.frame)] }, first);
       last = p;
       first = false;
     },
@@ -74,7 +74,7 @@ function comb(app) {
     drag(p) {
       if (!last || Math.hypot(p.sx - last.sx, p.sy - last.sy) < 6) return;              // too short to have a direction
       const angle = Math.atan2(last.sy - p.sy, p.sx - last.sx), { radius } = app.scene.hand;
-      app.drag('comb', { radius, points: between(last, p, 0.5 * radius, app.frame.length).map(([x, y]) => [x, y, angle]) }, first);
+      app.drag('comb', { radius, points: between(last, p, 0.5 * radius, app.frame).map(([x, y]) => [x, y, angle]) }, first);
       last = p;
       first = false;
     },
@@ -91,10 +91,11 @@ function defects(app) {
     from = to = null;
     return busy;
   };
-  /** The place of the second defect: on the way to the pointer, but not so far that the pair does not fit into the box */
+  /** The place of the second defect: on the way to the pointer, but not so far that the pair does not fit into the box, and between the walls if there are any */
   const reach = (p) => {
     const [x0, y0] = app.viewer.camera.toWorld(from.sx, from.sy), [x1, y1] = app.viewer.camera.toWorld(p.sx, p.sy), d = Math.hypot(x1 - x0, y1 - y0) || 1;
-    const part = Math.min(0.39 * app.frame.length, Math.max(2.5, d)) / d;
+    let part = Math.min(0.39 * app.frame.length, Math.max(2.5, d)) / d;
+    if (app.frame.walls && y1 !== y0) part = Math.min(part, ((y1 > y0 ? app.frame.height - 0.5 : 0.5) - y0) / (y1 - y0));
     return { sx: from.sx + part * (p.sx - from.sx), sy: from.sy + part * (p.sy - from.sy), x: from.x + part * (x1 - x0), y: from.y + part * (y1 - y0) };
   };
   return {

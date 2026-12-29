@@ -1,5 +1,7 @@
 // From a scene to an engine. The worker uses this, and so do the tests.
 
+import { hasWalls } from './scene.js';
+
 /** Functions of the engine that can fail return what went wrong, or an empty text. */
 export const check = (problem) => { if (problem) throw new Error(problem); };
 const radians = (degrees) => (degrees * Math.PI) / 180;
@@ -13,8 +15,8 @@ export function apply(engine, { system, scalar, nematic, method }) {
 
 /** Give an engine the model, the settings and the start of a scene. */
 export function make(engine, scene) {
-  const { model, grid, cutoff, seed, start, mean, rough, first, second, inside, tilt, distance, head } = scene.system, { saved } = scene;
-  check(engine.make(model, grid, cutoff, seed));
+  const { model, grid, cutoff, seed, start, mean, rough, first, second, inside, tilt, distance, head, walls, width } = scene.system, { saved } = scene;
+  check(hasWalls(scene) ? engine.channel(grid, width, walls, seed) : engine.make(model, grid, cutoff, seed));
   apply(engine, scene);
   if (start === 'mixed') check(engine.mixed(mean, rough));
   else if (start === 'domains') check(engine.domains(first, second, inside === 'dilute' ? -1 : 1));

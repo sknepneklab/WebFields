@@ -5,7 +5,7 @@
 
 scene.json is what "Save everything" on the Export tab writes. The equations are the ones of the page, written down once
 more in double precision, so this is also a place to start from for a model of your own. The box is periodic, and all
-derivatives are taken with Fourier transforms.
+derivatives are taken with Fourier transforms. Between walls, those across the channel are differences.
 """
 import argparse
 import json
@@ -82,18 +82,98 @@ def nematic_step(box, q1, q2, s, dt):
     return new
 
 
+class Channel:
+    """Periodic along x, with rows of points from one wall to the other. psi is the stream function: u = dpsi/dy, v = -dpsi/dx."""
+
+    def __init__(self, n, spacing, width, walls, s):
+        self.n, self.held = n, walls != "free"
+        self.k = 2 * np.pi * np.fft.rfftfreq(n, spacing)
+        self.k = self.k[self.k <= 2 * np.pi / (3 * spacing)]        # shorter waves are not in the model
+        rows = int(np.ceil(width / (0.5 * spacing) - 1e-6)) + 1
+        self.gap = gap = width / (rows - 1)
+        one = np.eye(rows)
+        up, down = np.roll(one, 1, axis=1), np.roll(one, -1, axis=1)     # the next row, and the one before
+        self.slope, self.bend = (up - down) / (2 * gap), (up - 2 * one + down) / gap**2
+        self.slope[[0, -1]] = 0                                     # what does not change at the walls: psi, and rods that are free
+        self.bend[[0, -1]] = 0
+        self.bend[0, :2] = self.bend[-1, :-3:-1] = np.array([-2, 2]) / gap**2
+        self.weight = np.ones(rows)
+        self.weight[[0, -1]] = 0.5
+        # The flow minimises half of what friction and viscosity take, less the power of the forces.
+        self.solve = np.zeros((len(self.k), rows, rows))
+        for solve, k in zip(self.solve, self.k):
+            spin = k**2 * one - self.bend
+            taken = s["viscosity"] * spin.T @ (self.weight[:, None] * spin)
+            taken += s["friction"] * (self.slope.T @ (self.weight[:, None] * self.slope) + k**2 * np.diag(self.weight))
+            free = slice(1, rows if k == 0 else rows - 1)           # only the mean flow gets through the channel
+            solve[free, free] = np.linalg.inv(taken[free, free])
+        self.relax = None                                           # a matrix for steps of the length that was used last
+
+    def waves(self, f):
+        return np.fft.rfft(f, axis=1)[:, :len(self.k)]
+
+    def points(self, f):
+        return np.fft.irfft(f, self.n, axis=1)
+
+
+def channel_step(box, q1, q2, s, dt):
+    """The same equations as in nematic_flow and nematic_step"""
+    k, slope, bend = box.k, box.slope, box.bend
+    order = 2 * np.hypot(q1, q2)
+    h, qx, qy = [], [], []
+    for q in (q1, q2):
+        f = box.waves(q)
+        each = box.points(-k**2 * f) + bend @ q - (order**2 - 1) * q
+        across = slope @ q
+        if box.held:                                                # on the walls, what the rows next to them lead to
+            each[0], each[-1] = 2 * each[1] - each[2], 2 * each[-2] - each[-3]
+        h.append(each)
+        qx.append(box.points(1j * k * f))
+        qy.append(across)
+    h1, h2 = h
+    xx = box.waves(-s["alignment"] * order * h1 - s["activity"] * q1)
+    xy = box.waves(-s["alignment"] * order * h2 - s["activity"] * q2)
+    turn = box.waves(2 * (q1 * h2 - q2 * h1))
+    fx, fy = box.waves(-2 * (h1 * qx[0] + h2 * qx[1])), box.waves(-2 * (h1 * qy[0] + h2 * qy[1]))
+    w = box.weight[:, None]
+    power = slope.T @ (w * (2j * k * xx + fx)) - bend.T @ (w * xy) - k**2 * w * xy + k**2 * w * turn - bend.T @ (w * turn) + 1j * k * w * fy
+    psi = np.einsum("kij,jk->ik", box.solve, power)
+    u, v, spin = box.points(slope @ psi), box.points(-1j * k * psi), box.points(k**2 * psi - bend @ psi)
+    e1, e2 = box.points(1j * k * (slope @ psi)), box.points((bend @ psi + k**2 * psi) / 2)
+    stretch = s["alignment"] * order
+    changes = (stretch * e1 - spin * q2 + h1 - u * qx[0] - v * qy[0], stretch * e2 + spin * q1 + h2 - u * qx[1] - v * qy[1])
+    # Diffusion is implicit. So is a little more for the shortest waves, which the flow makes decay quickly.
+    stiff = (1 + abs(s["alignment"])) ** 2 / (2 * s["viscosity"])
+    more = stiff**2 / (4 * max(0.5, 1 / dt - 2))
+    inner = slice(1, -1) if box.held else slice(None)               # rods that are held stay as they are
+    if box.relax is None or box.relax[0] != dt:
+        spread = k[:, None, None] ** 2 * np.eye(len(bend))[inner, inner] - bend[inner, inner]
+        box.relax = dt, np.linalg.inv(np.eye(spread.shape[1]) + dt * (spread + more * spread @ spread))
+    new = []
+    for q, change in ((q1, changes[0]), (q2, changes[1])):
+        f = np.zeros_like(xx)
+        f[inner] = np.einsum("kij,jk->ik", box.relax[1], box.waves(change)[inner])
+        new.append(q + dt * box.points(f))
+    return new
+
+
 def run(scene, time, step, seed=0):
     """Returns the fields, and the time that they belong to."""
     system, saved = scene["system"], scene["saved"]
     model, n = system["model"], system["grid"]
-    spacing = SPACING[model]
-    box = Box(n, spacing, system["cutoff"] if model == "scalar" else 2 * np.pi / (3 * spacing))
-    fields = [np.array(f, dtype=float).reshape(n, n) for f in saved["fields"]]
+    spacing, walls = SPACING[model], system.get("walls", "none")
+    if walls != "none":
+        box = Channel(n, spacing, system["width"], walls, scene["nematic"])
+    else:
+        box = Box(n, spacing, system["cutoff"] if model == "scalar" else 2 * np.pi / (3 * spacing))
+    fields = [np.array(f, dtype=float).reshape(-1, n) for f in saved["fields"]]
     steps = max(1, round(time / step))
     random = np.random.default_rng(seed)
     for _ in range(steps):
         if model == "scalar":
             fields = [scalar_step(box, fields[0], scene["scalar"], time / steps, random)]
+        elif walls != "none":
+            fields = channel_step(box, *fields, scene["nematic"], time / steps)
         else:
             fields = nematic_step(box, *fields, scene["nematic"], time / steps)
         if not np.isfinite(fields[0]).all():

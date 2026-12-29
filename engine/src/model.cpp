@@ -15,13 +15,18 @@ namespace webfields
       _time += step();
       _steps++;
       if (i % 10 && i + 1 < n) continue;
-      double size = 0;
-      for (const Field& f : _fields) size += f.variance() + static_cast<double>(f.mean) * f.mean;
-      if (size < most()) continue;
+      if (size() < most()) continue;
       _message = "The numbers have grown without limit. Go back or start again, with shorter time steps or weaker activity or noise.";
       return i;
     }
     return n;
+  }
+
+  double Model::size() const
+  {
+    double sum = 0;
+    for (const Field& f : _fields) sum += f.variance() + static_cast<double>(f.mean) * f.mean;
+    return sum;
   }
 
   std::vector<Array> Model::table()
@@ -38,14 +43,19 @@ namespace webfields
     return out;
   }
 
-  void Model::load(const std::vector<Array>& table)
+  void Model::examine(const std::vector<Array>& table, int count) const
   {
     if (table.size() != _fields.size()) throw std::invalid_argument("The wrong number of fields for this model.");
     for (const Array& a : table)
     {
-      if (static_cast<int>(a.size()) != _points.count()) throw std::invalid_argument("A field has the wrong number of points.");
+      if (static_cast<int>(a.size()) != count) throw std::invalid_argument("A field has the wrong number of points.");
       for (float x : a) if (!std::isfinite(x)) throw std::invalid_argument("A field has a value that is not a number.");
     }
+  }
+
+  void Model::load(const std::vector<Array>& table)
+  {
+    examine(table, _points.count());
     _a = table[0];
     _b = table.size() > 1 ? table[1] : _points.array();
     Field none(_waves);

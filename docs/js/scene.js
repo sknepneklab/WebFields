@@ -18,6 +18,7 @@ export function defaultScene() {
       model: 'scalar', grid: 128, seed: 1, cutoff: 1.25, start: 'mixed',
       mean: 0, rough: 0.05, first: 13, second: 10, inside: 'dilute',                  // one density
       tilt: 0, distance: 30, head: 0,                                                  // nematic, angles in degrees
+      walls: 'none', width: 20,                                                        // a channel: how its walls hold the rods, and how wide it is
     },
     scalar: { A: 0.25, lambda: 0, zeta: 0, noise: 0 },
     nematic: { activity: 0.5, viscosity: 1, friction: 0.02, alignment: 0.7 },
@@ -29,7 +30,7 @@ export function defaultScene() {
 
 // Limits of every number. The controls use them, and so does the check of a loaded file.
 export const LIMITS = {
-  system: { grid: [64, 256], seed: [0, 1000000], cutoff: [0.6, 1.3], mean: [-1.5, 1.5], rough: [0, 0.5], first: [2, 150], second: [0, 150], tilt: [-360, 360], distance: [4, 110], head: [-360, 360] },
+  system: { grid: [64, 256], seed: [0, 1000000], cutoff: [0.6, 1.3], mean: [-1.5, 1.5], rough: [0, 0.5], first: [2, 150], second: [0, 150], tilt: [-360, 360], distance: [4, 110], head: [-360, 360], width: [6, 192] },
   scalar: { A: [0.01, 2], lambda: [-5, 5], zeta: [-10, 10], noise: [0, 2] },
   nematic: { activity: [-3, 3], viscosity: [0.1, 100], friction: [0, 10], alignment: [-2, 2] },
   method: { speed: [1, 1000], step: [0.001, 0.2] },
@@ -44,21 +45,22 @@ export const MODELS = {
 };
 
 const CHOICES = {
-  system: { model: Object.keys(MODELS), grid: [64, 128, 256], start: [...MODELS.scalar.starts, ...MODELS.nematic.starts, 'saved'], inside: ['dilute', 'dense'] },
+  system: { model: Object.keys(MODELS), grid: [64, 128, 256], start: [...MODELS.scalar.starts, ...MODELS.nematic.starts, 'saved'], inside: ['dilute', 'dense'], walls: ['none', 'across', 'along', 'free'] },
   view: {
     colour: [...MODELS.scalar.colours, ...MODELS.nematic.colours], map: ['diverging', 'viridis', 'blues'], background: ['paper', 'white', 'black'],
-    graph: ['none', 'size', 'radii', 'count', 'growth', 'spectrum', 'energy', 'defects', 'speed', 'order', 'budget', 'flow'],
+    graph: ['none', 'size', 'radii', 'count', 'growth', 'spectrum', 'energy', 'defects', 'speed', 'through', 'across', 'order', 'budget', 'flow'],
   },
 };
 
 export const GROUPS = ['system', 'scalar', 'nematic', 'method', 'hand', 'view'];
 export const clone = (value) => JSON.parse(JSON.stringify(value));
 
-function readSaved(saved, { model, grid }) {
+function readSaved(saved, system) {
+  const { model, grid } = system, count = grid * rowsOf({ system });
   const bad = (what) => new Error(`The fields in this file are not complete: ${what}.`);
   if (typeof saved !== 'object' || !Array.isArray(saved.fields)) throw bad('there are none');
   if (saved.fields.length !== (model === 'scalar' ? 1 : 2)) throw bad('their number does not belong to this model');
-  for (const f of saved.fields) if (!Array.isArray(f) || f.length !== grid * grid || !f.every(Number.isFinite)) throw bad(`each should be a list of ${grid * grid} numbers`);
+  for (const f of saved.fields) if (!Array.isArray(f) || f.length !== count || !f.every(Number.isFinite)) throw bad(`each should be a list of ${count} numbers`);
   const { time = 0, steps = 0 } = saved;
   if (!(time >= 0) || !(steps >= 0)) throw bad('the time is missing');
   return { fields: saved.fields, time, steps };
@@ -89,6 +91,9 @@ export function readScene(source) {
   }
   const { system, view } = scene, model = MODELS[system.model];
   if (system.start !== 'saved' && !model.starts.includes(system.start)) throw new Error(`This model cannot start from “${system.start}”.`);
+  if (system.model !== 'nematic' && system.walls !== 'none') throw new Error('Only the nematic can have walls.');
+  if (hasWalls(scene) && !startsOf(scene).includes(system.start) && system.start !== 'saved') throw new Error(`Between walls it cannot start from “${system.start}”.`);
+  if (hasWalls(scene) && system.width > boxLength(scene)) throw new Error(`The channel cannot be wider than it is long, which is ${boxLength(scene)}.`);
   if (!model.colours.includes(view.colour)) throw new Error(`This model has no “${view.colour}”.`);
   if (source.saved) scene.saved = readSaved(source.saved, system);
   if (system.start === 'saved' && !scene.saved) throw new Error('There are no saved fields in this scene.');
@@ -99,6 +104,7 @@ export function readScene(source) {
 export function useModel(scene, model) {
   scene.system.model = model;
   scene.system.start = MODELS[model].starts[0];
+  scene.system.walls = 'none';
   scene.system.rough = model === 'nematic' ? 0.02 : 0.05;
   scene.view.colour = MODELS[model].colours[0];
   scene.view.graph = 'none';
@@ -114,12 +120,20 @@ export function resize(scene, grid) {
     const [least, most] = LIMITS.system[key];
     system[key] = Math.min(most, Math.max(least, Math.round(2 * factor * system[key]) / 2));
   }
+  system.width = Math.min(system.width, grid * MODELS.nematic.spacing);
 }
 
 // What a scene means
 
 /** Length of a side of the box */
 export const boxLength = ({ system }) => system.grid * MODELS[system.model].spacing;
+export const hasWalls = ({ system }) => system.model === 'nematic' && system.walls !== 'none';
+/** The other side: as long as the first one, or the width of the channel */
+export const boxHeight = (scene) => (hasWalls(scene) ? scene.system.width : boxLength(scene));
+/** Rows of points in the fields. A channel has one on each wall, and they are at most half a grid spacing apart. */
+export const rowsOf = (scene) => (hasWalls(scene) ? Math.ceil(scene.system.width / (0.5 * MODELS.nematic.spacing) - 1e-6) + 1 : scene.system.grid);
+/** From what the fields can start. A pair of defects does not fit to what the walls want. */
+export const startsOf = (scene) => MODELS[scene.system.model].starts.filter((start) => !hasWalls(scene) || start !== 'pair');
 export const isActive = ({ system, scalar, nematic }) => (system.model === 'scalar' ? scalar.lambda !== 0 || scalar.zeta !== 0 : nematic.activity !== 0);
 
 /** How fast a small wave q grows in a mixture with this mean, without noise */

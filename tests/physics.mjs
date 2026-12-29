@@ -164,6 +164,85 @@ await runGroups({
     const [a, b] = [rods, discs].map((e) => e.table());
     ok(a.every((f, c) => f.every((v, i) => Math.abs(v + b[c][i]) < 1e-3)), 'contractile discs are extensile rods turned by 90 degrees');
   },
+  // An active nematic in a channel
+  dance() {
+    for (const set of [{}, { 'system.walls': 'along', 'nematic.alignment': 0.9, 'nematic.activity': 3 }]) {
+      const engine = engineOf(example('channel', set)), H = 20, L = engine.length(), name = `rods ${set['system.walls'] ?? 'across'}`;
+      runUntil(engine, 200);
+      // Follow every defect: x is how far it has gone, middle how often it crossed the middle, off how far it was from there
+      const spotsOf = (sign) => { const s = engine.spots();  return Array.from({ length: s.length / 4 }, (_, k) => s.subarray(4 * k, 4 * k + 4)).filter((p) => sign * p[2] > 0); };
+      const paths = [1, -1].map((sign) => spotsOf(sign).map((p) => ({ p, x: 0, middle: 0, off: 0 }))), number = paths[0].length;
+      let steady = true, longest = 0;
+      const times = 400, n = engine.fine(), row = Math.round((engine.tall() - 1) / 2) * n, spin = new Float64Array(n);
+      for (let k = 1; k <= times; k++) {
+        while (engine.status().time < 200 + 0.1 * k - 1e-6) engine.run(1);
+        engine.values('vorticity').subarray(row, row + n).forEach((v, i) => { spin[i] += v / times; });
+        for (const [i, sign] of [1, -1].entries()) {
+          const now = spotsOf(sign);
+          steady = steady && now.length === number;
+          const steps = paths[i].flatMap((path) => now.map((p) => {
+            const dx = p[0] - path.p[0] - L * Math.round((p[0] - path.p[0]) / L);
+            return { path, p, dx, d: Math.hypot(dx, p[1] - path.p[1]) };
+          })).sort((a, b) => a.d - b.d), done = new Set();
+          for (const { path, p, dx, d } of steps) {
+            if (done.has(path) || done.has(p)) continue;
+            done.add(path).add(p);
+            longest = Math.max(longest, d);
+            path.x += dx;
+            path.off += Math.abs(p[1] / (H / 2) - 1) / times;
+            if ((p[1] - H / 2) * (path.p[1] - H / 2) < 0) path.middle++;
+            path.p = p;
+          }
+        }
+      }
+      const [plus, minus] = paths, mean = (all) => all.reduce((sum, { off }) => sum + off, 0) / all.length;
+      ok(steady && number === 18 && longest < 2.5, `${name}: no defect is made or lost: ${number}, longest step ${longest.toFixed(2)}`);
+      ok(plus.filter(({ x }) => x > 100).length === 9 && plus.filter(({ x }) => x < -100).length === 9, `${name}: half of +1/2 go to each side: ${plus.map(({ x }) => x.toFixed(0))}`);
+      ok(plus.every(({ middle }) => middle >= 10), `${name}: they weave across the middle: ${plus.map(({ middle }) => middle)}`);
+      ok(minus.every(({ x, middle }) => Math.abs(x) < 10 && !middle) && mean(minus) > 0.6 && mean(plus) < 0.35, `${name}: -1/2 stay near the walls: ${mean(minus).toFixed(2)}, and +1/2 ${mean(plus).toFixed(2)}`);
+      const turns = spin.filter((v, i) => v * spin[(i + 1) % n] < 0).length;
+      ok(turns === 18 && Math.max(...spin) > 0.3 && Math.min(...spin) < -0.3, `${name}: a row of vortices that turn left and right: ${turns} changes, from ${Math.min(...spin).toFixed(2)} to ${Math.max(...spin).toFixed(2)}`);
+    }
+  },
+  channel() {
+    const during = (set, from = 150, to = 300) => {
+      const engine = engineOf(example('channel', set)), all = [];
+      for (let t = from; t <= to; t += 5) {
+        runUntil(engine, t);
+        all.push(engine.status());
+      }
+      const each = (key) => all.map((s) => s[key]), mean = (key) => each(key).reduce((a, b) => a + b, 0) / all.length;
+      return { plus: mean('plus'), least: Math.min(...each('plus')), most: Math.max(...each('plus')), speed: mean('speed'), through: mean('through'), low: Math.min(...each('through')), high: Math.max(...each('through')) };
+    };
+    const says = (s) => Object.entries(s).map(([key, value]) => `${key} ${value.toFixed(3)}`).join(', ');
+    const rest = (s) => s.most === 0 && s.speed < 1e-3, oneWay = (s) => s.most === 0 && Math.abs(s.through) > 0.3 && s.high - s.low < 1e-2;
+    // Where the rest ends: from the formula in the notes
+    const start = (H, xi, eta) => ((1 + ((1 + xi) * (1 + xi)) / (2 * eta)) * 2 * eta * (2 * Math.PI / H) ** 2) / (1 + xi);
+    near(start(20, 0.3, 0.5), 0.204, 1e-3, 'the flow begins at');
+    near(20 * Math.sqrt(start(20, 0.3, 0.5)), 9, 0.1, 'the width in active lengths');
+    const alpha = (activity, more) => ({ 'nematic.activity': activity, ...more }), along = { 'system.walls': 'along' };
+    const calm = during(alpha(0.15)), flows = [1, 2, 3].map((seed) => during(alpha(0.4, { 'system.seed': seed }), 150, 200)), some = during(alpha(0.7)), wild = during(alpha(2.5), 100, 200);
+    ok(rest(calm), `rest: ${says(calm)}`);
+    ok(flows.every(oneWay) && new Set(flows.map((s) => Math.sign(s.through))).size === 2, `one way, left or right by chance: ${flows.map((s) => s.through.toFixed(3))}`);
+    ok(some.least > 0 && some.most > some.least + 5 && some.low > 0.3, `defects come and go while the fluid flows one way: ${says(some)}`);
+    ok(wild.plus > 25 && wild.most > wild.least + 8, `turbulence: ${says(wild)}`);
+    ok(rest(during(alpha(0.4, { 'system.width': 10 }), 150, 200)), 'a narrow channel stays at rest');
+    ok(during(alpha(0.4, { 'system.width': 40 })).plus > 5, 'a wide one has defects');
+    ok(rest(during(alpha(0.5, along), 150, 200)), 'rods along the walls stay at rest up to 0.5');
+    const disorder = during({ ...along });
+    ok(disorder.most > disorder.least + 5 && Math.abs(disorder.through) < 0.2, `and then there is disorder: ${says(disorder)}`);
+    const pull = during(alpha(-0.4, along), 150, 200), still = during(alpha(-0.4), 150, 200);
+    ok(oneWay(pull) && rest(still), `contractile rods flow only if they are held along the walls: ${says(pull)}`);
+  },
+  patches() {
+    const engine = engineOf(example('channel', { 'nematic.activity': 1.7 })), all = [];
+    for (let t = 150; t <= 400; t += 2) {
+      runUntil(engine, t);
+      all.push(engine.status().plus);
+    }
+    const quiet = all.filter((n) => n === 18).length / all.length;
+    ok(quiet > 0.15 && Math.max(...all) >= 21, `most of the row stays, and patches come and go: 18 for ${(100 * quiet).toFixed(0)}% of the time, up to ${Math.max(...all)}`);
+  },
   pair() {
     const passive = pair(0, 180), start = pairOf(passive);
     runUntil(passive, 200);

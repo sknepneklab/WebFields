@@ -28,10 +28,10 @@ compare() { node tests/compare.mjs "$logs/compare" && "$PYTHON" tests/compare.py
 export -f part compare
 {
   # The long ones first
-  for group in small_passive small_active coarsening turbulence friction contractile others bubbles droplets pair unmixing seeds free; do printf 'physics: %s\0physics\0%s\0' "$group" "$group"; done
+  for group in small_passive small_active coarsening channel turbulence patches dance friction contractile others bubbles droplets pair unmixing seeds free; do printf 'physics: %s\0physics\0%s\0' "$group" "$group"; done
   printf 'compared with NumPy\0compare\0-\0'
-  for group in equilibrium phases bubbles growth instability balance defects transforms randoms conserved energy mirror painting runaway; do printf 'native: %s\0native\0%s\0' "$group" "$group"; done
-  for group in texts buttons running hands pictures refusals saving files; do printf 'page: %s\0page\0%s\0' "$group" "$group"; done
+  for group in equilibrium phases bubbles growth instability balance defects transforms randoms conserved energy mirror painting runaway rows threshold budget refine walls middle; do printf 'native: %s\0native\0%s\0' "$group" "$group"; done
+  for group in texts buttons running hands pictures channel refusals saving files; do printf 'page: %s\0page\0%s\0' "$group" "$group"; done
 } | xargs -0 -n 3 -P "$JOBS" bash -c 'case "$1" in
   native) part "$0" ./build/engine_tests "$2" ;;
   compare) part "$0" compare ;;

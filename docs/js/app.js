@@ -6,10 +6,10 @@
 
 import { EXAMPLES } from '../examples/index.js';
 import { EngineClient } from './engine-client.js';
-import { FORMAT, MODELS, VERSION, clone, defaultScene, isActive, readScene, resize, useModel } from './scene.js';
+import { FORMAT, MODELS, VERSION, clone, defaultScene, hasWalls, isActive, readScene, resize, startsOf, useModel } from './scene.js';
 import { makeTools } from './tools/index.js';
 import { $, clock, download, format, h } from './ui/dom.js';
-import { GrowthMeter, History } from './ui/graphs.js';
+import { GrowthMeter, History, Places, graphsFor } from './ui/graphs.js';
 import { icon } from './ui/icons.js';
 import { drawLegends } from './ui/legend.js';
 import { Viewer } from './view/viewer.js';
@@ -25,6 +25,7 @@ export class App {
     this.running = false;
     this.history = new History();
     this.growth = new GrowthMeter();
+    this.places = new Places();
     this.live = new Set();                  // functions that refresh numbers in the panels
     this.shownGraphs = new Set();
     this.useTools('scalar');
@@ -58,7 +59,7 @@ export class App {
     this.frame = frame;
     if (fresh) {
       this.history.clear();
-      this.growth.reset();
+      this.#forget();
       this.pace = null;
     }
     const row = { time: s.time, energy: s.energy };
@@ -66,7 +67,8 @@ export class App {
       row.radii = Array.from({ length: spots.length / 4 }, (_, k) => Math.sqrt(spots[4 * k + 2] / Math.PI));
       Object.assign(row, { size: s.size, domains: row.radii.length, dilute: s.dilute });
       this.growth.add(frame, this.scene);
-    } else for (const key of ['plus', 'minus', 'speed', 'spin', 'order', 'nematic', 'power', 'viscous', 'relax']) row[key] = s[key];
+    } else for (const key of ['plus', 'minus', 'speed', 'spin', ...(frame.walls ? ['through'] : []), 'order', 'nematic', 'power', 'viscous', 'relax']) row[key] = s[key];
+    this.places.add(frame);
     this.history.add(row);
     this.#measurePace(s.time);
     this.viewer.show(frame);
@@ -76,6 +78,12 @@ export class App {
       this.notice(frame.stopped, true);
     }
     this.emit('frame', frame);
+  }
+
+  /** What was measured over some time no longer belongs to what happens now. */
+  #forget() {
+    this.growth.reset();
+    this.places.reset();
   }
 
   /** Time in the model for each second */
@@ -147,6 +155,7 @@ export class App {
     if (key === 'model') return this.changeModel(value);
     if (key === 'grid') resize(this.scene, value);
     this.scene[group][key] = value;
+    if (key === 'walls') this.#fitWalls();
     if (group === 'view') {
       if (key === 'background') this.viewer.readTheme();
       if (SHOWN.includes(key)) this.show();
@@ -155,6 +164,15 @@ export class App {
     } else if (group === 'system') this.reset();
     else if (SETTINGS.includes(group)) this.#sendSettings();
     if (typeof value !== 'number') this.sidebar.renderPanel();
+  }
+
+  /** Other walls can rule out the start or the graph that was chosen, and they change what the page shows. */
+  #fitWalls() {
+    const { scene } = this, starts = startsOf(scene);
+    scene.system.width = Math.min(scene.system.width, scene.system.grid * MODELS.nematic.spacing);
+    if (!starts.includes(scene.system.start)) [scene.system.start] = starts;
+    if (!graphsFor(scene).some(([key]) => key === scene.view.graph)) scene.view.graph = 'none';
+    this.emit('scene');
   }
 
   async changeModel(model) {
@@ -167,7 +185,7 @@ export class App {
 
   /** Sliders can fire faster than the worker answers, so only the latest settings are sent. */
   async #sendSettings() {
-    this.growth.reset();                                   // waves now grow in another way
+    this.#forget();
     this.unsent = true;
     if (this.sending) return;
     this.sending = true;
@@ -243,14 +261,14 @@ export class App {
   /** One of the buttons in the guide. set changes settings, fresh starts again, and run does anything else. */
   async attempt({ set = {}, fresh = false, run, start = true }) {
     await this.try(async () => {
-      const groups = new Set(Object.keys(set).map((path) => path.split('.')[0])), scene = clone(this.scene), { model } = this.scene.system;
+      const groups = new Set(Object.keys(set).map((path) => path.split('.')[0])), scene = clone(this.scene), { model } = this.scene.system, walls = hasWalls(this.scene);
       if (set['system.model'] && set['system.model'] !== model) useModel(scene, set['system.model']);
       for (const [path, value] of Object.entries(set)) {
         const [group, key] = path.split('.');
         scene[group][key] = value;
       }
       this.scene = readScene(scene);
-      if (this.scene.system.model !== model) this.emit('scene');
+      if (this.scene.system.model !== model || hasWalls(this.scene) !== walls) this.emit('scene');
       else if (groups.has('view')) this.emit('graph');
       if (groups.has('system') || fresh) {
         if (!(await this.build())) return;
@@ -268,20 +286,20 @@ export class App {
 
   /** Change the fields. A run goes on. what: one of the edits in js/worker.js */
   edit(what, details = {}) {
-    this.growth.reset();
+    this.#forget();
     return this.try(() => this.engine.send('edit', { what, ...details }));
   }
 
   shake() { return this.edit('shake', { amount: 0.05 }); }
 
   undo() {
-    this.growth.reset();
+    this.#forget();
     return this.try(() => this.engine.send('undo'));
   }
 
   /** A change that is part of a movement with the mouse. While the worker is busy, the points of the way are collected. */
   async drag(what, details, first) {
-    this.growth.reset();
+    this.#forget();
     if (this.dragged && !first) this.dragged.points.push(...details.points);
     else this.dragged = { what, ...details, part: !first };
     if (this.dragging) return this.dragging;
@@ -370,8 +388,8 @@ export class App {
 
   /** The fields on the points of the grid */
   async saveFields() {
-    const { fields } = await this.engine.send('state'), { side, length } = this.frame, step = length / side;
-    this.#saveTable('fields', ['x', 'y', ...(fields.length === 1 ? ['phi'] : ['q1', 'q2'])], fields[0].map((_, i) => [Number(((i % side) * step).toFixed(6)), Number((Math.floor(i / side) * step).toFixed(6)), ...fields.map((f) => f[i])]));
+    const { fields } = await this.engine.send('state'), { side, rows, length, height, walls } = this.frame, step = length / side, up = walls ? height / (rows - 1) : step;
+    this.#saveTable('fields', ['x', 'y', ...(fields.length === 1 ? ['phi'] : ['q1', 'q2'])], fields[0].map((_, i) => [Number(((i % side) * step).toFixed(6)), Number((Math.floor(i / side) * up).toFixed(6)), ...fields.map((f) => f[i])]));
   }
 
   /** The scene with the fields as they are now */
@@ -387,7 +405,7 @@ export class App {
     const { scene, frame: { status: s } } = this, { scalar, nematic } = scene;
     const model = scene.system.model === 'scalar'
       ? [isActive(scene) ? 'Active Model B+' : 'Model B', `φ₀ = ${format(s.mean)}`, ...(isActive(scene) ? [`λ = ${format(scalar.lambda)}`, `ζ = ${format(scalar.zeta)}`] : []), `D = ${format(scalar.noise)}`]
-      : [isActive(scene) ? 'Active nematic' : 'Nematic', `α = ${format(nematic.activity)}`, `η = ${format(nematic.viscosity)}`, `f = ${format(nematic.friction)}`, `ξ = ${format(nematic.alignment)}`];
+      : [isActive(scene) ? 'Active nematic' : 'Nematic', `α = ${format(nematic.activity)}`, `η = ${format(nematic.viscosity)}`, `f = ${format(nematic.friction)}`, `ξ = ${format(nematic.alignment)}`, ...(hasWalls(scene) ? [`channel ${format(scene.system.width)} wide`] : [])];
     return ['Field Explorer', ...model, `t = ${clock(s.time)}`].join(' · ');
   }
 

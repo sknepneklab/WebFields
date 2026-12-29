@@ -5,6 +5,7 @@
 
 import createWebFields from '../engine/webfields.mjs';
 import { apply, check, make } from './build.js';
+import { hasWalls } from './scene.js';
 
 const LONGEST_FRAME = 40;          // ms of work before a frame is sent, whatever the speed says
 const CHUNK = 10;                  // ms of work before the worker looks for commands
@@ -36,13 +37,17 @@ function schedule() {
 
 function sendFrame(extra = {}) {
   if (!engine) return;
-  const nematic = scene.system.model === 'nematic', side = engine.side(), status = engine.status();
+  const nematic = scene.system.model === 'nematic', walls = hasWalls(scene), side = engine.side(), status = engine.status();
   const frame = {
-    type: 'frame', system: systemNumber, running, status, undo, model: scene.system.model, side, length: engine.length(),
-    colour: shown.colour, fine: engine.fine(), values: engine.values(shown.colour), spots: engine.spots(), strengths: engine.strengths(), ...extra,
+    type: 'frame', system: systemNumber, running, status, undo, model: scene.system.model, walls, side, rows: engine.rows(), length: engine.length(), height: engine.height(),
+    colour: shown.colour, fine: engine.fine(), tall: engine.tall(), values: engine.values(shown.colour), spots: engine.spots(), strengths: engine.strengths(), ...extra,
   };
-  if (shown.arrows) frame.arrows = { every: side / 32, values: engine.vectors(shown.arrows, side / 32) };
-  if (nematic && shown.rods) frame.rods = { every: side / 64, values: engine.vectors('director', side / 64) };
+  const some = (what, every) => {
+    const [columns, rows, gap, from, step] = engine.places(every);
+    return { columns, rows, gap, from, step, values: engine.vectors(what, every) };
+  };
+  if (shown.arrows) frame.arrows = some(shown.arrows, side / (walls ? 64 : 32));
+  if (nematic && shown.rods) frame.rods = some('director', side / (walls && side > 64 ? 128 : 64));
   waiting = true;
   done = busy = 0;
   postMessage(frame, [frame.values, frame.arrows?.values, frame.rods?.values].filter(Boolean).map((a) => a.buffer));

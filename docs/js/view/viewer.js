@@ -7,6 +7,7 @@ import { Camera } from './camera.js';
 import { ColourScale, QUANTITIES } from './colour.js';
 
 const FADE = 0.4;                  // how strong periodic copies are
+const WALL = 9;                    // pixels
 
 export class Viewer {
   constructor(stage, app) {
@@ -73,7 +74,7 @@ export class Viewer {
 
   fit() {
     this.camera.following = true;
-    if (this.frame) this.camera.fit([0, 0, this.frame.length, this.frame.length], 0.035, this.covered);
+    if (this.frame) this.camera.fit([0, 0, this.frame.length, this.frame.height], 0.035, this.frame.walls && this.frame.height < 0.3 * this.frame.length ? 0 : this.covered);
     this.invalidate();
     this.app.emit('view');
   }
@@ -100,7 +101,7 @@ export class Viewer {
   // ---------------------------------------------------------------- frames
 
   show(frame) {
-    const other = frame.system !== this.frame?.system || frame.length !== this.frame?.length;
+    const other = frame.system !== this.frame?.system || frame.length !== this.frame?.length || frame.height !== this.frame?.height;
     this.frame = frame;
     if (other) {
       this.scale.reset();
@@ -130,19 +131,20 @@ export class Viewer {
   // --------------------------------------------------------------- drawing
 
   /** Put the field into the image. The image is one point larger on each side, so that the box begins and ends in the middle
-      of a point and its edges fit together. */
+      of a point and its edges fit together. In a channel, the first and the last row are on the walls. */
   #paintField() {
-    const { frame, image } = this, { fine, values, status } = frame, quantity = QUANTITIES[frame.colour], { view } = this.app.scene, side = fine + 2;
+    const { frame, image } = this, { fine, tall, walls, values, status } = frame, quantity = QUANTITIES[frame.colour], { view } = this.app.scene, side = fine + 2, lines = walls ? tall : tall + 2;
     this.scale.adapt(values, quantity, { map: view.map, stretch: view.stretch, mean: status.mean, dark: this.dark });
-    if (image.width !== side) {
-      image.width = image.height = side;
+    if (image.width !== side || image.height !== lines) {
+      image.width = side;
+      image.height = lines;
       this.pixels = null;
     }
     const ink = image.getContext('2d');
-    this.pixels ??= ink.createImageData(side, side);
+    this.pixels ??= ink.createImageData(side, lines);
     const out = new Uint32Array(this.pixels.data.buffer), { table, low, high } = this.scale, f = 255 / (high - low);
-    for (let r = 0; r < side; r++) {
-      const j = (((fine + 1 - r) % fine) * fine), row = r * side;               // y points up
+    for (let r = 0; r < lines; r++) {
+      const j = (walls ? tall - 1 - r : (tall + 1 - r) % tall) * fine, row = r * side;               // y points up
       for (let i = 0; i < fine; i++) {
         const v = f * (values[j + i] - low) + 0.5;
         out[row + i + 1] = table[v <= 0 ? 0 : v >= 255 ? 255 : v | 0];
@@ -157,11 +159,11 @@ export class Viewer {
 
   /** Where the box is drawn: once, or as often as it takes to fill the window. */
   #copies() {
-    const { length: L } = this.frame, copies = [];
+    const { length: L, walls } = this.frame, copies = [], most = walls ? 0 : 3;
     if (this.app.scene.view.copies) {
       const [x0, y1] = this.camera.toWorld(0, 0), [x1, y0] = this.camera.toWorld(this.camera.width, this.camera.height);
       for (let i = Math.max(-3, Math.floor(x0 / L)); i <= Math.min(3, Math.floor(x1 / L)); i++)
-        for (let j = Math.max(-3, Math.floor(y0 / L)); j <= Math.min(3, Math.floor(y1 / L)); j++) if (i || j) copies.push([i * L, j * L]);
+        for (let j = Math.max(-most, Math.floor(y0 / L)); j <= Math.min(most, Math.floor(y1 / L)); j++) if (i || j) copies.push([i * L, j * L]);
     }
     return copies;
   }
@@ -175,10 +177,10 @@ export class Viewer {
     under.fillRect(0, 0, camera.width, camera.height);
     if (!frame) return;
     if (this.stale) this.#paintField();
-    const { fine, length: L } = frame, size = L * camera.scale, copies = this.#copies();
+    const { fine, tall, walls, length: L, height: H } = frame, size = L * camera.scale, high = H * camera.scale, copies = this.#copies();
     const place = (dx, dy) => {
-      const [x, y] = camera.toScreen(dx, dy + L);
-      under.drawImage(this.image, 1.5, 1.5, fine, fine, x, y, size, size);
+      const [x, y] = camera.toScreen(dx, dy + H);
+      under.drawImage(this.image, 1.5, walls ? 0.5 : 1.5, fine, walls ? tall - 1 : tall, x, y, size, high);
     };
     under.imageSmoothingEnabled = true;
     under.imageSmoothingQuality = 'medium';
@@ -186,10 +188,10 @@ export class Viewer {
     for (const [dx, dy] of copies) place(dx, dy);
     under.globalAlpha = 1;
     place(0, 0);
-    const { view } = this.app.scene, [x, y] = camera.toScreen(0, L);
+    const { view } = this.app.scene, [x, y] = camera.toScreen(0, H);
     ink.save();
     ink.beginPath();
-    ink.rect(x, y, size, size);
+    ink.rect(x, y, size, high);
     ink.clip();
     if (frame.rods && view.rods) this.#rods(frame.rods);
     if (frame.arrows && view.arrows) this.#arrows(frame.arrows);
@@ -197,20 +199,47 @@ export class Viewer {
     if (frame.model === 'nematic' && view.defects) this.#defects();
     ink.strokeStyle = theme.ink(0.6);
     ink.lineWidth = 1.25;
-    ink.strokeRect(x, y, size, size);
+    if (walls) this.#walls(x, y, size, high, copies);
+    else ink.strokeRect(x, y, size, high);
     this.app.paint(ink, this);
   }
 
-  /** Go through values on every so many-th point of the grid. thin leaves out more of them if they are closer than so many pixels. */
-  #each({ values, every }, closest, action) {
-    const { length: L, side } = this.frame, n = Math.sqrt(values.length / 2), h = (L / side) * every, skip = Math.max(1, Math.ceil(closest / (h * this.camera.scale)));
-    for (let j = 0; j < n; j += skip) for (let i = 0; i < n; i += skip) action(...this.camera.toScreen(i * h, j * h), values[2 * (j * n + i)], values[2 * (j * n + i) + 1]);
-    return h * skip * this.camera.scale;
+  /** Both walls, hatched as in a drawing. The ends of the channel are open. */
+  #walls(x, y, long, high, copies) {
+    const { ink, theme } = this, left = x + Math.min(0, ...copies.map(([dx]) => dx * this.camera.scale)), right = x + long + Math.max(0, ...copies.map(([dx]) => dx * this.camera.scale));
+    ink.save();
+    ink.lineCap = 'butt';
+    for (const [edge, way] of [[y, -1], [y + high, 1]]) {
+      ink.fillStyle = theme.ink(0.1);
+      ink.fillRect(left, Math.min(edge, edge + way * WALL), right - left, WALL);
+      ink.beginPath();
+      for (let at = left; at + WALL <= right; at += WALL) {
+        ink.moveTo(at, edge + (way > 0 ? WALL : 0));
+        ink.lineTo(at + WALL, edge - (way > 0 ? 0 : WALL));
+      }
+      ink.strokeStyle = theme.ink(0.45);
+      ink.lineWidth = 1;
+      ink.stroke();
+      ink.beginPath();
+      ink.moveTo(left, edge);
+      ink.lineTo(right, edge);
+      ink.strokeStyle = theme.ink(0.9);
+      ink.lineWidth = 2;
+      ink.stroke();
+    }
+    ink.restore();
+  }
+
+  /** Go through values on some points of the grid. More of them are left out if they are closer than so many pixels, as many at one wall as at the other. */
+  #each({ values, columns, rows, gap, from, step }, closest, action) {
+    const { scale } = this.camera, skip = Math.max(1, Math.ceil(closest / (gap * scale))), down = Math.max(1, Math.ceil(closest / (step * scale) - 0.2));
+    const first = this.frame.walls ? Math.floor(((rows - 1) % down) / 2) : 0;
+    for (let j = first; j < rows; j += down) for (let i = 0; i < columns; i += skip) action(...this.camera.toScreen(i * gap, from + j * step), values[2 * (j * columns + i)], values[2 * (j * columns + i) + 1]);
   }
 
   /** The director: short lines along the rods, shorter where there is less order */
   #rods(rods) {
-    const { ink, theme } = this, gap = (this.frame.length / this.frame.side) * rods.every * this.camera.scale, long = 0.42 * Math.max(gap, gap * Math.ceil(7 / gap));
+    const { ink, theme } = this, gap = rods.gap * this.camera.scale, long = 0.42 * Math.max(gap, gap * Math.ceil(7 / gap));
     ink.beginPath();
     this.#each(rods, 7, (x, y, q1, q2) => {
       const S = Math.min(1, 2 * Math.hypot(q1, q2)), angle = 0.5 * Math.atan2(q2, q1), dx = long * S * Math.cos(angle), dy = -long * S * Math.sin(angle);
@@ -230,7 +259,7 @@ export class Viewer {
     for (let i = 0; i < sizes.length; i++) sizes[i] = Math.hypot(values[2 * i], values[2 * i + 1]);
     const top = Float32Array.from(sizes).sort()[Math.floor(0.97 * (sizes.length - 1))];
     if (!(top > 1e-9)) return;
-    const gap = (this.frame.length / this.frame.side) * arrows.every * this.camera.scale, long = 1.05 * gap * Math.ceil(15 / gap);
+    const gap = arrows.gap * this.camera.scale, long = 1.05 * gap * Math.ceil(15 / gap);
     ink.beginPath();
     this.#each(arrows, 15, (x, y, u, v) => {
       const s = Math.min(1.25, Math.hypot(u, v) / top) * long;
@@ -254,7 +283,7 @@ export class Viewer {
 
   /** A comet for each defect +1/2, with its head in front, and three arms for each -1/2 */
   #defects() {
-    const { ink, camera, frame, theme } = this, r = Math.max(5, Math.min(11, 1.6 * camera.scale));
+    const { ink, camera, frame, theme } = this, r = Math.max(frame.walls ? 3.5 : 5, Math.min(11, 1.6 * camera.scale));
     ink.save();
     ink.lineCap = ink.lineJoin = 'round';
     for (let k = 0; k < frame.spots.length; k += 4) {
@@ -291,14 +320,14 @@ export class Viewer {
   look(sx, sy) {
     const [x, y] = this.camera.toWorld(sx, sy), { frame } = this;
     if (!frame) return { sx, sy, x, y, inside: false };
-    const { length: L, fine, values, spots, model } = frame, wrap = (v) => v - L * Math.floor(v / L), p = { sx, sy, x: wrap(x), y: wrap(y) };
-    p.inside = this.app.scene.view.copies || (x >= 0 && x < L && y >= 0 && y < L);
-    const at = (v) => Math.round((v * fine) / L) % fine;
-    p.value = values[at(p.y) * fine + at(p.x)];
+    const { length: L, height: H, walls, fine, tall, values, spots, model } = frame, wrap = (v) => v - L * Math.floor(v / L), p = { sx, sy, x: wrap(x), y: walls ? Math.min(H, Math.max(0, y)) : wrap(y) };
+    p.inside = (this.app.scene.view.copies || (x >= 0 && x < L)) && (walls ? y >= 0 && y <= H : this.app.scene.view.copies || (y >= 0 && y < L));
+    const row = walls ? Math.round((p.y * (tall - 1)) / H) : Math.round((p.y * tall) / L) % tall;
+    p.value = values[row * fine + (Math.round((p.x * fine) / L) % fine)];
     const near = (a, b) => { const d = Math.abs(a - b);  return Math.min(d, L - d); };
     let reach = Infinity;
     for (let k = 0; k < spots.length; k += 4) {
-      const d = Math.hypot(near(spots[k], p.x), near(spots[k + 1], p.y)), radius = model === 'scalar' ? Math.sqrt(spots[k + 2] / Math.PI) : 14 / this.camera.scale;
+      const d = Math.hypot(near(spots[k], p.x), walls ? spots[k + 1] - p.y : near(spots[k + 1], p.y)), radius = model === 'scalar' ? Math.sqrt(spots[k + 2] / Math.PI) : 14 / this.camera.scale;
       if (d < radius && d / radius < reach) {
         reach = d / radius;
         p.spot = { radius, charge: spots[k + 2] };

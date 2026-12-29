@@ -44,6 +44,7 @@ namespace webfields
   {
     Field() = default;
     explicit Field(const Waves& w) : re(w.size()), im(w.size()) {}
+    explicit Field(int waves) : re(waves), im(waves) {}
     void clear() { mean = 0;  re.assign(re.size(), 0.0f);  im.assign(im.size(), 0.0f); }
     /** Mean square of what is left without the mean */
     double variance() const { double s = 0;  for (std::size_t p = 0; p < re.size(); p++) s += static_cast<double>(re[p]) * re[p] + static_cast<double>(im[p]) * im[p];  return 2 * s; }

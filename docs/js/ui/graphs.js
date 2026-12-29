@@ -1,6 +1,6 @@
 // The graphs of the page and the record of values behind them.
 
-import { fastest, growthRate } from '../scene.js';
+import { fastest, growthRate, hasWalls } from '../scene.js';
 import { QUANTITIES, unpack } from '../view/colour.js';
 import { h } from './dom.js';
 import { BarGraph, LineGraph } from './graph.js';
@@ -58,6 +58,31 @@ export class GrowthMeter {
     const before = this.rates?.y;
     this.gone = Array.from(strengths.s, (s, i) => (before && this.gone[i]) || s < GrowthMeter.GONE * this.from.s[i]);
     this.rates = { time: t, k: strengths.k, y: Float64Array.from(strengths.s, (s, i) => (before && this.gone[i] ? before[i] : Math.log(s / this.from.s[i]) / (2 * t))) };
+  }
+}
+
+/** Where in a channel the defects are: how many of each kind were seen in each of some strips between both walls */
+export class Places {
+  static STRIPS = 20;
+
+  constructor() { this.reset(); }
+
+  reset() {
+    this.time = -1;
+    this.plus = new Float64Array(Places.STRIPS);
+    this.minus = new Float64Array(Places.STRIPS);
+  }
+
+  add({ walls, height, spots, status: { time } }) {
+    if (!walls || time === this.time) return;
+    this.time = time;
+    for (let k = 0; k < spots.length; k += 4) (spots[k + 2] > 0 ? this.plus : this.minus)[Math.min(Places.STRIPS - 1, Math.floor((Places.STRIPS * spots[k + 1]) / height))]++;
+  }
+
+  /** The middle of each strip, and the number there. If defects were spread evenly, it would be 1 everywhere. */
+  spread(kind, height) {
+    const total = kind.reduce((a, b) => a + b, 0);
+    return { x: Array.from(kind, (_, i) => ((i + 0.5) * height) / Places.STRIPS), y: Array.from(kind, (n) => (total ? (n * Places.STRIPS) / total : NaN)) };
   }
 }
 
@@ -139,6 +164,16 @@ export const GRAPHS = {
     make: () => new LineGraph('Speed of the flow against time', axes('speed (rms)', { least: 1e-3 })),
     fill: (graph, app) => graph.set([app.history.column('speed')]),
   },
+  through: {
+    label: 'Flow through the channel', model: 'nematic', needs: hasWalls,
+    make: () => new LineGraph('Mean flow along the channel against time', axes('mean flow', { least: 1e-3, reference: { value: 0, name: '' } })),
+    fill: (graph, app) => graph.set([app.history.column('through')]),
+  },
+  across: {
+    label: 'Where the defects are', model: 'nematic', needs: hasWalls, key: ['−½', '+½'],
+    make: () => new LineGraph('Defects against their place across the channel', { xLabel: 'place across the channel', xName: 'y =', yLabel: 'defects, 1 is even', yName: 'times as many as if spread evenly', wait: 'No defects yet' }),
+    fill: (graph, { places, frame: { height } }) => graph.set([[places.minus, '−½'], [places.plus, '+½']].map(([kind, label], tone) => ({ ...places.spread(kind, height), label, tone }))),
+  },
   order: {
     label: 'Order', model: 'nematic', key: ['at each place, ⟨S⟩', 'of the whole box'],
     make: () => new LineGraph('Order against time', axes('order', { least: 0.1 })),
@@ -160,7 +195,7 @@ export const GRAPHS = {
 };
 /** Fills a graph, if there is data for it */
 export const fillGraph = (spec, graph, app) => (app.current ? spec.fill(graph, app) : graph.set([]));
-export const graphsFor = ({ system: { model } }) => Object.entries(GRAPHS).filter(([, spec]) => spec.model === model || spec.model === 'both');
+export const graphsFor = (scene) => Object.entries(GRAPHS).filter(([, spec]) => (spec.model === scene.system.model || spec.model === 'both') && (spec.needs?.(scene) ?? true));
 
 /** How the quantity that is shown by colour is distributed. */
 export function histogram(app) {

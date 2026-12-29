@@ -6,7 +6,8 @@ import unmixing from './unmixing.js';
 import coarsening from './coarsening.js';
 import small from './small.js';
 import nematic from './nematic.js';
+import channel from './channel.js';
 import pair from './pair.js';
 import free from './free.js';
 
-export const EXAMPLES = [bubbles, unmixing, coarsening, small, nematic, pair, free];
+export const EXAMPLES = [bubbles, unmixing, coarsening, small, nematic, channel, pair, free];

@@ -2,6 +2,7 @@
 
      engine_tests [group ...] */
 
+#include "channel.hpp"
 #include "nematic.hpp"
 #include "scalar.hpp"
 
@@ -403,6 +404,206 @@ namespace
     ok(refused([&] { m.insert(30, 30, 30, 30); }) && refused([&] { m.set("eta", 0); }), "what makes no sense is refused");
   }
 
+  // ------------------------------------------------------------------------------------------------------------- channel
+
+  using Walls = Channel::Walls;
+
+  void rows()
+  {
+    for (int n : {16, 32, 64, 128, 256}) for (int count : {1, 16, 23})
+    {
+      RowFFT fft(n);
+      Random random(3);
+      Array re(count * n), im(count * n);
+      random.normal(re);
+      random.normal(im);
+      const Array a = re, b = im;
+      fft.forward(re, im);
+      const int k = 5, j = count - 1;
+      std::complex<double> direct = 0;
+      for (int i = 0; i < n; i++) direct += std::complex<double>(a[j * n + i], b[j * n + i]) * std::polar(1.0 / n, -2 * M_PI * k * i / n);
+      ok(std::abs(direct - std::complex<double>(re[j * n + k], im[j * n + k])) < 1e-6, "one wave of a row of " + std::to_string(n) + " points, summed directly");
+      fft.inverse(re, im);
+      double worst = 0;
+      for (int p = 0; p < count * n; p++) worst = std::max({worst, std::abs(static_cast<double>(re[p]) - a[p]), std::abs(static_cast<double>(im[p]) - b[p])});
+      ok(worst < 2e-6, "there and back");
+    }
+  }
+
+  /** The rods turn by amplitude sin(2 pi y / height). This is an exact solution of the equations for small angles, with a
+      flow u = 1 - cos(2 pi y / height) that sticks to both walls. Its growth rate is that of a wave in a box without walls. */
+  void threshold()
+  {
+    struct Case { double alpha, eta, xi, height;  Walls walls; };
+    for (const Case& c : {Case{0.2, 1, 0.7, 20, Walls::across}, Case{0.4, 1, 0.7, 20, Walls::across}, Case{-0.8, 1, 0.3, 24, Walls::along}, Case{0.5, 1, 1.4, 24, Walls::along}, Case{0.3, 0.5, 0.3, 30, Walls::across}, Case{0, 2, 0.7, 12, Walls::along}})
+    {
+      Channel m(64, c.height, c.walls, 1);
+      const double q2 = std::pow(2 * M_PI / c.height, 2), side = c.walls == Walls::across ? 1 : -1, dt = 0.005, t = 10;
+      const double theory = -q2 + (1 + side * c.xi) / (2 * c.eta) * (side * c.alpha - (1 + side * c.xi) * q2);
+      m.set("alpha", c.alpha);
+      m.set("eta", c.eta);
+      m.set("xi", c.xi);
+      m.set("dt", dt);
+      m.aligned(0, 0);
+      auto f = m.table();
+      for (int j = 0; j < m.rows(); j++) for (int i = 0; i < 64; i++) f[1][j * 64 + i] = static_cast<float>(1e-3 * std::sin(2 * M_PI * j / (m.rows() - 1)));
+      m.load(f);
+      const auto size = [&] { double s = 0;  const Array a = m.table()[1];  for (float x : a) s += static_cast<double>(x) * x;  return std::sqrt(s); };
+      const double before = size();
+      m.run(static_cast<int>(t / dt + 0.5));
+      near(std::log(size() / before) / t, theory, 0.0003 + 0.01 * std::abs(theory), "growth of the flow through a channel at alpha = " + std::to_string(c.alpha));
+      const double top = m.numbers()["through"], x = m.vectors("flow", 1)[0];
+      ok(c.alpha == 0 || std::abs(top) > 1e-6, "there is a flow through the channel: " + std::to_string(top) + ", " + std::to_string(x));
+    }
+  }
+
+  /** What changes in the energy is what the activity puts in, less friction and relaxation. */
+  void budget()
+  {
+    for (Walls walls : {Walls::free, Walls::along, Walls::across}) for (double alpha : {0.0, 0.6, -0.6})
+    {
+      Channel m(64, 18, walls, 3);
+      m.set("alpha", alpha);
+      m.set("friction", 0.02);
+      m.random();
+      m.run(200);
+      m.set("dt", 0.001);
+      Numbers a = m.numbers();
+      const int steps = 100;
+      m.run(steps);
+      Numbers b = m.numbers();
+      const double change = (b["energy"] - a["energy"]) / (0.001 * steps);
+      const auto rate = [](Numbers& n) { return n["power"] - n["viscous"] - n["relax"]; };
+      near(change, 0.5 * (rate(a) + rate(b)), 0.03 * (std::abs(a["power"]) + a["viscous"] + a["relax"]), "change of the energy in a channel at alpha = " + std::to_string(alpha));
+      if (alpha == 0) ok(change < 0, "without activity it falls");
+    }
+  }
+
+  /** Between more rows, the same start leads to nearly the same. The error goes with the square of the distance of the rows. */
+  void refine()
+  {
+    for (Walls walls : {Walls::along, Walls::across, Walls::free})
+    {
+      const int n = 64;
+      std::array<Array, 3> ends;
+      for (int level = 0; level < 3; level++)
+      {
+        const int skip = 1 << level;
+        Channel m(n, 18, walls, 1, 0.75 / skip);
+        m.set("alpha", 0.8);
+        m.set("dt", 0.005);
+        std::vector<Array> f(2, Array(m.rows() * n));
+        for (int j = 0; j < m.rows(); j++) for (int i = 0; i < n; i++)
+        {
+          const double y = static_cast<double>(j) / (m.rows() - 1), x = 2 * M_PI * i / n, angle = (walls == Walls::across ? 0.5 * M_PI : 0) + std::sin(M_PI * y) * (0.8 * std::sin(2 * x) + 0.5 * std::cos(x + 2 * y));
+          f[0][j * n + i] = static_cast<float>(0.5 * std::cos(2 * angle));
+          f[1][j * n + i] = static_cast<float>(0.5 * std::sin(2 * angle));
+        }
+        m.load(f);
+        m.run(1000);
+        const auto t = m.table();
+        for (int j = 0; j < m.rows(); j += skip) ends[level].insert(ends[level].end(), t[1].begin() + j * n, t[1].begin() + (j + 1) * n);
+      }
+      const auto apart = [](const Array& a, const Array& b) { double s = 0;  for (std::size_t p = 0; p < a.size(); p++) s += std::pow(static_cast<double>(a[p]) - b[p], 2);  return std::sqrt(s / a.size()); };
+      const double coarse = apart(ends[0], ends[1]), fine = apart(ends[1], ends[2]);
+      ok(fine < 0.35 * coarse && fine < 0.01, "finer rows: the difference goes from " + std::to_string(coarse) + " to " + std::to_string(fine));
+    }
+
+    // Contractile rods in a very narrow channel are the hardest case for the rows. The growth rate of wave 11 is known from
+    // the theory in tests/compare.py, and the error becomes four times smaller each time.
+    std::array<double, 3> off;
+    for (int level = 0; level < 3; level++)
+    {
+      Channel m(128, 10, Walls::across, 1, 0.375 / (1 << level));
+      for (const auto& [name, value] : {std::pair{"alpha", -3.0}, std::pair{"xi", 0.3}, std::pair{"eta", 0.5}, std::pair{"dt", 0.005}}) m.set(name, value);
+      m.aligned(0, 1e-3);
+      m.run(2000);
+      const double before = m.strengths().s[10];
+      m.run(1000);
+      off[level] = 0.5 * std::log(m.strengths().s[10] / before) / 5 - 0.0968;
+    }
+    ok(std::abs(off[1]) < 0.3 * std::abs(off[0]) && std::abs(off[2]) < 0.3 * std::abs(off[1]) && std::abs(off[2]) < 0.002,
+      "growth with finer rows: off by " + std::to_string(off[0]) + ", " + std::to_string(off[1]) + ", " + std::to_string(off[2]));
+  }
+
+  void walls()
+  {
+    Channel m(128, 20, Walls::across, 5);
+    m.set("alpha", 1);
+    m.aligned(0, 0.02);
+    m.run(4000);
+    ok(m.message().empty(), "it goes on");
+    const int n = 128, last = m.rows() - 1;
+    const auto f = m.table();
+    double off = 0;
+    for (int i = 0; i < n; i++) for (int j : {0, last}) off = std::max({off, std::abs(f[0][j * n + i] + 0.5), std::abs(static_cast<double>(f[1][j * n + i]))});
+    ok(off < 1e-5, "the rods on the walls stay: " + std::to_string(off));
+    const Array speed = m.values("speed");
+    double wall = 0, inside = 0;
+    for (int i = 0; i < m.fine(); i++) { wall = std::max<double>(wall, std::max(speed[i], speed[last * m.fine() + i]));  inside = std::max<double>(inside, speed[last / 2 * m.fine() + i]); }
+    ok(wall < 1e-6 && inside > 0.1, "the fluid sticks to the walls: " + std::to_string(wall) + ", " + std::to_string(inside));
+    int total = 0, charge = 0;
+    for (const Spot& s : m.spots()) { total++;  charge += s.size > 0 ? 1 : -1;  ok(s.y > 0 && s.y < 20, "a defect is in the channel"); }
+    ok(total > 4 && charge == 0, "as many defects of one kind as of the other: " + std::to_string(total));
+    Channel copy(128, 20, Walls::across, 9);
+    copy.load(f);
+    near(copy.numbers()["energy"], m.numbers()["energy"], 1e-4, "saved and loaded");
+    m.aligned(0, 0);
+    m.insert(30, 10, 45, 10);
+    ok(m.spots().size() == 2, "a pair that is put in");
+    m.comb(37, 10, 14, 0.5 * M_PI);
+    ok(m.spots().empty(), "and combed away");
+    ok(refused([&] { Channel(64, 2, Walls::along, 1); }) && refused([&] { Channel(64, 60, Walls::along, 1); }) && refused([&] { m.load({Array(5), Array(5)}); }) && refused([&] { m.insert(30, 10, 30, 22); }), "what makes no sense is refused");
+    const auto [first, skip] = m.spread(2);
+    ok(static_cast<int>(m.vectors("director", 2).size()) == 2 * 64 * ((last - 1 - first) / skip + 1) && first > 0, "rows of arrows");
+    const int upper = last - (first + skip * ((last - 1 - first) / skip));
+    ok(std::abs(upper - first) <= 1, "in the middle of the channel");
+  }
+
+  /** Far from the walls, the channel does the same as the box: a small patch in the middle of a wide one, for a short time and
+      against strong friction. Pressure still reaches the walls, so only the patch itself is compared. What is left there is
+      the error of the rows, which goes with the square of their distance. */
+  void middle()
+  {
+    const int n = 128;
+    const double L = n * Rods::SPACING;
+    const auto start = [&](int skip)                                              // skip: rows of the channel for each one of the box
+    {
+      std::vector<Array> f(2, Array((n * skip + 1) * n));
+      for (int j = 0; j <= n * skip; j++) for (int i = 0; i < n; i++)
+      {
+        const double x = i * Rods::SPACING - 0.5 * L, y = j * Rods::SPACING / skip - 0.5 * L, angle = 1.2 * std::exp(-(x * x + y * y) / 40) * (1 + 0.1 * x);
+        f[0][j * n + i] = static_cast<float>(0.5 * std::cos(2 * angle));
+        f[1][j * n + i] = static_cast<float>(0.5 * std::sin(2 * angle));
+      }
+      return f;
+    };
+    const auto run = [](Rods& m, const std::vector<Array>& f)
+    {
+      m.load(f);
+      m.set("alpha", 0.8);
+      m.set("friction", 2);
+      m.set("dt", 0.005);
+      m.run(1000);
+      return m.table();
+    };
+    std::vector<Array> a = start(1);
+    for (Array& f : a) f.resize(n * n);
+    Nematic box(n, 1);
+    const auto end = run(box, a);
+    double before = 0;
+    for (int skip : {2, 4})
+    {
+      Channel channel(n, L, Walls::along, 1, Rods::SPACING / skip);
+      const auto other = run(channel, start(skip));
+      double off = 0, change = 0;
+      for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) if (std::hypot(i - n / 2, j - n / 2) * Rods::SPACING < 8) { off += std::pow(end[1][j * n + i] - other[1][j * skip * n + i], 2);  change += std::pow(end[1][j * n + i] - a[1][j * n + i], 2); }
+      const double part = std::sqrt(off / change);
+      ok(skip == 2 ? part < 0.001 : part < 0.4 * before, "the channel and the box agree far from the walls: " + std::to_string(part) + " after " + std::to_string(before));
+      before = part;
+    }
+  }
+
   // --------------------------------------------------------------------------------------------------------------- speed
 
   void speed()
@@ -427,12 +628,17 @@ namespace
       b.set("alpha", 0.2);
       b.aligned(0, 0.02);
       time(("nematic, " + std::to_string(n)).c_str(), b, 12800 / n);
+      Channel c(n, 24, Walls::across, 1);
+      c.set("alpha", 1);
+      c.aligned(0, 0.02);
+      time(("channel, " + std::to_string(n)).c_str(), c, 12800 / n);
     }
     passed++;
   }
 
   const std::vector<std::pair<std::string, std::function<void()>>> GROUPS = {{"transforms", transforms}, {"randoms", randoms}, {"growth", growth}, {"equilibrium", equilibrium}, {"conserved", conserved},
-    {"energy", energy}, {"phases", phases}, {"mirror", mirror}, {"bubbles", bubbles}, {"painting", painting}, {"runaway", runaway}, {"instability", instability}, {"balance", balance}, {"defects", defects}, {"speed", speed}};
+    {"energy", energy}, {"phases", phases}, {"mirror", mirror}, {"bubbles", bubbles}, {"painting", painting}, {"runaway", runaway}, {"instability", instability}, {"balance", balance}, {"defects", defects},
+    {"rows", rows}, {"threshold", threshold}, {"budget", budget}, {"refine", refine}, {"walls", walls}, {"middle", middle}, {"speed", speed}};
 }
 
 int main(int count, char** words)
